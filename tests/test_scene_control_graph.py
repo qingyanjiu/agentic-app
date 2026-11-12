@@ -67,7 +67,8 @@ SCENE_TOOLS = [
         "inputSchema": {
             "type": "object",
             "properties": {
-                "env_time": {"type": "string", "enum": ["白天", "傍晚", "夜晚"]},
+                # 与 sidecar 实际契约一致：24 小时制时间字符串
+                "env_time": {"type": "string", "description": "场景时间，格式 HH:MM:SS"},
                 # 与 sidecar tools/list 一致：天气只接受这些枚举值
                 "env_weather": {"type": "string", "enum": ENV_WEATHER_ENUM},
             },
@@ -82,8 +83,9 @@ SCENE_TOOLS = [
 
 
 class FakeSceneClient:
-    def __init__(self, action_result=None, action_error=None):
+    def __init__(self, action_result=None, action_error=None, state_delay=0.0):
         self.state_text = '{"floor": 1, "pois": []}'
+        self.state_delay = state_delay
         self.action_result = action_result or (
             '已下发动作 scene_switch_floor（floor=3, focus=True）。\n'
             "注意：这只代表动作帧已送到场景页面，UE 不回执。\n"
@@ -99,6 +101,9 @@ class FakeSceneClient:
 
     async def get_scene_state(self, x_session_id=None):
         self.calls.append(("get_scene_state", {}, x_session_id))
+        if self.state_delay:
+            import asyncio
+            await asyncio.sleep(self.state_delay)
         return self.state_text
 
     async def call_tool(self, name, arguments, x_session_id=None):
@@ -131,13 +136,16 @@ def _action_calls(client):
 
 def test_llm_plan_calls_tool_with_scene_session():
     client = FakeSceneClient()
-    llm = FakeLLM('{"tool": "scene_switch_floor", "arguments": {"floor": 3, "focus": true}}')
+    # 带 tag 的监控指令不走规则快通道，验证 LLM 规划链路
+    llm = FakeLLM('{"tool": "scene_show_camera", "arguments": {"tag": "CY-HIK-JK-001"}}')
     graph = build_scene_control_graph(client, llm=llm)
 
-    final = run(graph.ainvoke(_input("切到 3 楼")))
+    final = run(graph.ainvoke(_input("看下 CY-HIK-JK-001 的监控")))
 
     # 动作帧带上了前端声明的场景会话
-    assert _action_calls(client) == [("scene_switch_floor", {"floor": 3, "focus": True}, "scene-abc")]
+    assert _action_calls(client) == [
+        ("scene_show_camera", {"tag": "CY-HIK-JK-001"}, "scene-abc")
+    ]
 
     answer = answers_of(final)[0]
     assert "已下发" in answer
@@ -146,11 +154,12 @@ def test_llm_plan_calls_tool_with_scene_session():
     assert "已完成" not in answer
     assert len(events_of(final, "done")) == 1
 
-    # 规划提示词里必须带工具清单和场景快照
+    # 规划提示词只带工具清单；不再为规划预取场景快照
     prompt = llm.prompts[0]
     assert "scene_switch_floor" in prompt
     assert "scene_show_camera" in prompt
-    assert '"floor": 1' in prompt
+    assert "当前场景状态" not in prompt
+    assert all(c[0] != "get_scene_state" for c in client.calls)
 
 
 def test_llm_need_clarify_asks_without_action():
@@ -194,6 +203,59 @@ def test_rule_fallback_reset_view():
     run(graph.ainvoke(_input("把视角复位")))
 
     assert _action_calls(client)[0][0] == "scene_reset_view"
+
+
+# ------------------------------------------------------------
+# 规则快通道：确定性指令不调 LLM、不读场景快照
+# ------------------------------------------------------------
+def test_fast_path_skips_llm():
+    client = FakeSceneClient()
+    llm = FakeLLM('{"tool": "scene_reset_view", "arguments": {}}')
+    graph = build_scene_control_graph(client, llm=llm)
+
+    run(graph.ainvoke(_input("切到3楼")))
+
+    assert llm.prompts == []                      # 没调 LLM
+    assert all(c[0] != "get_scene_state" for c in client.calls)  # 没读快照
+    assert _action_calls(client) == [
+        ("scene_switch_floor", {"floor": 3, "focus": True}, "scene-abc")
+    ]
+
+
+def test_fast_path_disabled_for_compound_command():
+    client = FakeSceneClient()
+    llm = FakeLLM('{"tool": "scene_switch_floor", "arguments": {"floor": 3}}')
+    graph = build_scene_control_graph(client, llm=llm)
+
+    run(graph.ainvoke(_input("切到3楼，再重置视角")))
+
+    assert llm.prompts                       # 复合句仍交给 LLM
+    assert all(c[0] != "get_scene_state" for c in client.calls)
+
+
+def test_fast_path_disabled_on_followup():
+    client = FakeSceneClient()
+    llm = FakeLLM('{"tool": "scene_switch_floor", "arguments": {"floor": 3}}')
+    graph = build_scene_control_graph(client, llm=llm)
+
+    data = _input("3楼")
+    data["ask_count"] = 1
+    data["last_question"] = "请告诉我楼层"
+    run(graph.ainvoke(data))
+
+    assert llm.prompts                       # 追问轮不能拿拼接串走规则
+    assert all(c[0] != "get_scene_state" for c in client.calls)
+
+
+def test_status_query_calls_get_scene_state_once():
+    """只有“查状态”这一种意图才调用 get_scene_state，且只调一次。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("现在场景在第几层")))
+
+    state_calls = [c for c in client.calls if c[0] == "get_scene_state"]
+    assert len(state_calls) == 1
 
 
 def test_rule_fallback_missing_tag_asks():
@@ -286,9 +348,15 @@ def test_rule_fallback_weather_maps_to_enum_values():
 
 def test_rule_fallback_env_time_values():
     cases = (
-        ("改成傍晚", "傍晚"),
-        ("改成晚上", "夜晚"),
-        ("改成白天", "白天"),
+        ("改成傍晚", "18:00:00"),
+        ("改成晚上", "20:00:00"),
+        ("改成白天", "12:00:00"),
+        ("改成下午一点", "13:00:00"),
+        ("时间切到早上9点", "09:00:00"),
+        ("时间切到12:00:00", "12:00:00"),
+        ("时间切到下午一点半", "13:30:00"),
+        ("时间切到晚上7点15分", "19:15:00"),
+        ("时间切到晚上十二点", "00:00:00"),
     )
     for query, expected in cases:
         client = FakeSceneClient(action_result="已下发动作 scene_set_env。")
@@ -305,7 +373,7 @@ def test_llm_weather_argument_normalized_to_enum():
     llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_weather": "雨"}}')
     graph = build_scene_control_graph(client, llm=llm)
 
-    run(graph.ainvoke(_input("下雨吧")))
+    run(graph.ainvoke(_input("下雨吧，谢谢")))
 
     assert _env_args(client)["env_weather"] == "小雨"
 
@@ -316,18 +384,62 @@ def test_llm_unrecognized_weather_asks_instead_of_calling():
     llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_weather": "冰雹"}}')
     graph = build_scene_control_graph(client, llm=llm)
 
-    final = run(graph.ainvoke(_input("下冰雹")))
+    final = run(graph.ainvoke(_input("下冰雹，谢谢")))
 
     assert _action_calls(client) == []
     question = asks_of(final)[0]["question"]
     assert "小雨" in question and "冰雹" not in question
 
 
-def test_llm_env_time_normalized_when_enum_present():
+def test_llm_env_time_normalized_to_clock():
+    cases = (
+        ("改成晚上", "晚上", "20:00:00"),
+        ("改成下午一点", "下午一点", "13:00:00"),
+        ("改成中午", "中午", "12:00:00"),
+        ("改成12:00:00", "12:00:00", "12:00:00"),
+    )
+    for query, llm_time, expected in cases:
+        client = FakeSceneClient(action_result="已下发动作 scene_set_env。")
+        llm = FakeLLM(
+            '{"tool": "scene_set_env", "arguments": {"env_time": "%s"}}' % llm_time
+        )
+        graph = build_scene_control_graph(client, llm=llm)
+
+        # 加逗号让这句话成为复合句，禁用规则快通道，确保覆盖 LLM 归一化分支
+        run(graph.ainvoke(_input(query + "，谢谢")))
+
+        assert _env_args(client)["env_time"] == expected, query
+
+
+def test_query_time_wins_over_llm_time():
+    """用户原话是“下午一点”时，不能被 LLM 的“中午”覆盖"""
     client = FakeSceneClient(action_result="已下发动作 scene_set_env。")
-    llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_time": "晚上"}}')
+    llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_time": "12:00:00"}}')
     graph = build_scene_control_graph(client, llm=llm)
 
-    run(graph.ainvoke(_input("改成晚上")))
+    run(graph.ainvoke(_input("改成下午一点，谢谢")))
 
-    assert _env_args(client)["env_time"] == "夜晚"
+    assert _env_args(client)["env_time"] == "13:00:00"
+
+
+def test_weather_only_does_not_add_env_time():
+    client = FakeSceneClient(action_result="已下发动作 scene_set_env。")
+    llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_weather": "晴天"}}')
+    graph = build_scene_control_graph(client, llm=llm)
+
+    run(graph.ainvoke(_input("改成晴天，谢谢")))
+
+    args = _env_args(client)
+    assert args == {"env_weather": "晴天"}
+
+
+def test_llm_invalid_time_asks_instead_of_calling():
+    client = FakeSceneClient()
+    llm = FakeLLM('{"tool": "scene_set_env", "arguments": {"env_time": "25点"}}')
+    graph = build_scene_control_graph(client, llm=llm)
+
+    final = run(graph.ainvoke(_input("改个时间")))
+
+    assert _action_calls(client) == []
+    question = asks_of(final)[0]["question"]
+    assert "下午一点" in question
