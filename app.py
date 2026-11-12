@@ -3,6 +3,7 @@ import json
 import os
 import re
 from typing import Optional
+from urllib.parse import quote
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,6 +16,7 @@ from graph.knowledge_qa_langgraph import KnowledgeQAPipeline
 from graph.gen_doc_pipeline import GenDocPipeline
 from graph.asr_pipeline import TextCorrectorPipeline
 from tools.load_tools import load_tools
+from agent.doc_data_collector import DocDataCollector
 # from skills.mcp_agent import McpSkillAgent
 import logging
 import uuid
@@ -23,7 +25,7 @@ import asyncio
 
 # 新增：人员态势/安防态势/食堂管理/车辆态势/信息发布/能源态势/会议管理意图识别相关导入
 # classify_security_sub_type：安防态势子类型（event_type）判定，供安防 handler 追问/兜底使用
-from agent.intent import is_scene_control_intent, has_strong_scene_cue, classify_intent_with_scene, should_route_scene, classify_intent, classify_security_sub_type, PersonStatusHandler, SecurityStatusHandler, CanteenStatusHandler, VehicleStatusHandler, InformationStatusHandler, EnergyStatusHandler, MeetingStatusHandler, EmergencyFireHandler, EmergencyPerimeterHandler, DeviceStatusHandler, CompositiveOverviewHandler, TwinsInspectionHandler, DeviceQueryHandler
+from agent.intent import is_scene_control_intent, has_strong_scene_cue, is_business_query, classify_intent_with_scene, should_route_scene, classify_intent, classify_security_sub_type, PersonStatusHandler, SecurityStatusHandler, CanteenStatusHandler, VehicleStatusHandler, InformationStatusHandler, EnergyStatusHandler, MeetingStatusHandler, EmergencyFireHandler, EmergencyPerimeterHandler, DeviceStatusHandler, CompositiveOverviewHandler, TwinsInspectionHandler, DeviceQueryHandler
 from graph.person_status_langgraph import build_person_status_graph, load_person_status_tools
 from graph.security_status_langgraph import build_security_status_graph, load_security_tools
 from graph.canteen_status_langgraph import build_canteen_status_graph, load_canteen_tools
@@ -40,8 +42,10 @@ from graph.twins_inspection_langgraph import build_twins_inspection_graph, load_
 # UE 3D 场景控制：sidecar 的 /mcp/scene 是 direct_client（逐请求注入 X-Session-Id），
 # 不走 langchain_mcp_adapters，由 SceneMcpClient 直连
 from mcp_client.scene_mcp_client import SceneMcpClient
+from mcp_client.mcp_loader import get_mcp_tools
 from graph.scene_control_langgraph import build_scene_control_graph
 from memory.session_state import session_state, IntentState
+from memory.chat_log import ChatTurnRecorder
 # from asr.voice_asr import get_recognizer, VoiceRecognizer
 # from asr.text_corrector import get_corrector, TextCorrector
 
@@ -72,8 +76,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-# 挂载报告文件目录为静态文件服务
-REPORT_DIR = "./reports"
+# 挂载报告文件目录为静态文件服务（绝对路径，避免启动目录不同导致下载 404）
+REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 os.makedirs(REPORT_DIR, exist_ok=True)
 # 将 reports 目录挂载为静态目录，前端可直接访问 /reports/文件名.docx 下载
 app.mount("/reports", StaticFiles(directory=REPORT_DIR), name="reports")
@@ -1471,7 +1475,7 @@ _CONVERSATION_CLOSE_RE = re.compile(
     r"|好的"
     r")"
     r"(?:谢谢|多谢|辛苦了)?"                          # 后置致谢（没有了谢谢）
-    r"(?:[吧啦呀哦哈的了~～!！。,，]*)$"
+    r"(?:[吧啦呀哦哈的了呢吗啊~～!！。,，]*)$"          # 含语气词：好的呢 / 谢谢呢
 )
 
 
@@ -1498,6 +1502,12 @@ _ELLIPSIS_FOLLOWUP_RE = re.compile(
     r"|(?:出去|进来|进入|离开|离园|入园|来了?|走了?)(?:的人)?的?(?:呢|人数|有多少|多少)"
     # ③ 时间+动词：昨天出去的呢 / 上周进来的呢
     r"|(?:大前天|大后天|前天|后天|今天|明天|昨天|上周|本周|下周|上个月|上月|这个月|本月|下个月|下月|今年|去年|前年|刚才|现在|(?:今天|昨天|明天)?(?:早上|上午|中午|下午|晚上))的?(?:出去|进来|进入|离开|离园|入园|来了?|走了?)(?:的人)?的?(?:呢|人数|有多少|多少)"
+    # ④ 裸时间跨度（按天数追问时的回答）：这两天 / 近三天 / 三天 / 近一周 / 这个月
+    #    2026-11-11：信息发布追问「近几天」→ 答「这三天」正常，答「这两天」在
+    #    上一轮完成后被判 other、掉进天气兜底 Agent（线上案例）
+    r"|(?:这|那|近|最近|前|过去)(?:一|两|二|三|四|五|六|七|八|九|十|\d{1,2}|几)(?:个)?天(?:内|里)?"
+    r"|(?:一|两|二|三|四|五|六|七|八|九|十|\d{1,2}|几)(?:个)?(?:天|周|星期|月)"
+    r"|(?:本|这|下|上|近|最近|前|过去)(?:一)?(?:个)?(?:周|星期|月)"
     r")"
     r"[吧呢吗啊呀]?$"
 )
@@ -1514,6 +1524,40 @@ def is_ellipsis_followup(query: str) -> bool:
         return False
     q = re.sub(r"[\s，,。.!！?？~～]+$", "", query.strip())
     return bool(_ELLIPSIS_FOLLOWUP_RE.fullmatch(q))
+
+
+# 完整问句/独立问题特征：带这些成分说明用户问的是另一件事，
+# 不能因为上轮刚查完就被拼回去重跑（2026-09-23「今天是哪天」翻车口径）
+_INDEPENDENT_QUESTION_RE = re.compile(
+    r"日期|时间|几号|几点|星期几|哪天|哪一天|为什么|怎么|什么|哪个|哪些|"
+    r"哪儿|哪里|在哪|谁|是否|有没有|多少|天气|温度|你是谁|叫什么"
+)
+
+# 延续信号：句尾语气词（这一周呢 / 那数据吧）或前导指示词（那上周 / 这周 / 还有）
+_FOLLOWUP_SIGNAL_RE = re.compile(r"(?:呢|吧|的话)[\s，,。.!！?？~～]*$|^(?:那|这|还有|再|另外|然后)")
+
+
+def is_topic_followup(query: str) -> bool:
+    """上一轮业务查询已完成（done=True）时，本轮是否仍停留在同一话题里。
+
+    这是「话题未结束」的宽松判据，分两级（2026-11-11 补充，背景：
+    信息发布答完后「这一周呢」被判 other、掉进天气兜底 Agent）：
+
+    ① 省略式追问白名单（``is_ellipsis_followup``，高精度）；
+    ② 延续信号片段：≤12 字、带「呢/吧/的话」结尾或「那/这/还有/再」开头，
+       且不含完整问句特征（日期/几号/什么/谁/多少/天气…）。
+
+    命中只是「允许拼接上轮问题重新分类」，最终是否继承仍看分类结果：
+    拼接串仍判 other 就照常走兜底，不会被上轮问题硬拽回业务域。
+    """
+    if not query or len(query.strip()) > 12:
+        return False
+    if is_ellipsis_followup(query):
+        return True
+    q = query.strip()
+    if _INDEPENDENT_QUESTION_RE.search(q):
+        return False
+    return bool(_FOLLOWUP_SIGNAL_RE.search(q))
 
 
 # 各域抽取器的子类型兜底值（与 slots.py 各 extract_*_slots 的初始值对齐）：
@@ -1768,7 +1812,12 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
     # 新对话，生成新的sessionid
     if (not session_id):
         session_id = uuid.uuid4()
-        
+    session_id = str(session_id)
+
+    # 聊天记录落 JSONL（logs/chat/YYYY-MM-DD.jsonl）：
+    # 包一层 websocket，所有分支下发的 answer/ask/error 都会被记录，轮边界自动落盘
+    websocket = ChatTurnRecorder(websocket, user_id, session_id)
+
     thread_id = f'{user_id}-{session_id}'# 会话唯一标识（用户+会话，隔离不同对话上下文）
     
     tools = await load_tools()# 异步加载Agent工具集（如搜索、计算器、数据库等）
@@ -1813,6 +1862,8 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
             payload = json.loads(data)
             # 从 payload 中获取用户输入
             query = payload.get("query", "")
+            # 开始记录本轮（上一轮若未落盘会在这里补写）
+            websocket.begin(query, payload)
 
             # ============================================================
             # 知识库问答模式：前端切到"知识库问答"后 payload 带 mode=kb，
@@ -1864,28 +1915,58 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
             if query and payload.get("mode") == "scene":
                 route_to_scene = True
             elif query and scene_waiting:
-                # 追问轮：拼上一轮首问原话再判意图，避免单看参数值（如「3 楼」）判不出来
+                # 追问轮：本轮这句话要单独判一次，不能只拿「上一轮原话 + 本轮」
+                # 的拼接串去判——原话里的场景操作词会把任何追问都粘成场景
+                # （线上案例：场景在等摄像头 tag 时问「现在园区有多少人？」，
+                #   拼接后场景分过线，业务问题被当成 tag 补参吞掉）。
                 merged_query = f"{scene_prev.original_query} {query}"
-                try:
-                    route_to_scene = await is_scene_control_intent(merged_query)
-                except Exception as e:
-                    logging.warning(f"[场景分流] 意图判定失败，维持追问: {e}")
-                    route_to_scene = True  # 判定失败时仍按追问处理，由场景图兜底
 
-                if not route_to_scene and len(query) <= 12:
-                    # 短回答（「3楼」「A-01」「第二个」）大概率是在补参数：
-                    # 只要没明确落到别的业务域，就继续交给场景图（它内部会再确认）
+                solo_info = None
+                try:
+                    solo_info = await classify_intent_with_scene(query)
+                except Exception as e:
+                    logging.warning(f"[场景分流] 追问轮意图判定失败，按补参处理: {e}")
+
+                solo_business = bool(solo_info) and (
+                    (solo_info.get("intent") or "other") != "other"
+                )
+                solo_scene = bool(solo_info) and bool(solo_info.get("scene_matched"))
+
+                if has_strong_scene_cue(query):
+                    # 本轮自带明确场景操作词（「显示三楼的摄像头」「切到B1」）
+                    route_to_scene = True
+                elif is_business_query(query):
+                    # 本轮是数据/问句口径（「现在园区有多少人？」「最近发布了哪些信息？」）
+                    route_to_scene = False
+                elif solo_scene:
+                    # 单看本轮就像场景指令
+                    route_to_scene = True
+                elif solo_business:
+                    # 单看本轮命中了别的业务域（「园区总人数」「会议室的使用情况」）
+                    route_to_scene = False
+                elif len(query.strip()) <= 12:
+                    # 短回答（「3楼」「A-01」「第二个」）大概率是在补参数
+                    route_to_scene = True
+                else:
+                    # 长句、且单看不像场景也不像业务：合句再确认一次
                     try:
-                        other_intent = (await classify_intent(query))["intent"]
-                    except Exception:
-                        other_intent = "other"
-                    route_to_scene = other_intent not in MODULE_HANDLERS
+                        route_to_scene = await is_scene_control_intent(merged_query)
+                    except Exception as e:
+                        logging.warning(f"[场景分流] 意图判定失败，维持追问: {e}")
+                        route_to_scene = True  # 判定失败时仍按追问处理，由场景图兜底
 
                 if route_to_scene:
                     scene_query = merged_query
                 else:
                     # 用户跑题去问别的业务域了：放弃场景追问，交回主流程
                     session_state.clear(user_id, session_id)
+                    if solo_business:
+                        # 复用本轮已算出的业务意图，主流程不必再编码一次
+                        precomputed_top_intent = solo_info["intent"]
+                logging.info(
+                    f"[场景分流] 追问轮 query={query}, solo_business={solo_business}, "
+                    f"solo_scene={solo_scene}, route={route_to_scene}"
+                )
             elif query:
                 # 无显式模式/无场景追问：业务查询与场景指令混在一起，自动分流
                 business_waiting = bool(
@@ -1948,6 +2029,11 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 top_intent = precomputed_top_intent
             else:
                 top_intent = (await classify_intent(query))["intent"]
+
+            # 记录本轮意图：追问轮用当前进行中的模块，便于画像按模块聚合
+            websocket.set_intent(
+                top_intent or (active_state.module if is_waiting and active_state else None)
+            )
 
             # 情况 1：当前有进行中的追问状态（人员态势 / 安防态势 / 食堂管理 / 车辆态势 / 信息发布 / 能源态势 / 会议管理 / 消防态势）
             if is_waiting:
@@ -2105,8 +2191,10 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 continue
 
             # 情况 1.5：上一轮查询已完成（done=True）且本轮识别不出业务意图（other）
-            # → 仅当输入是省略式追问形状（is_ellipsis_followup 白名单：
-            #   「昨天呢」「那上周呢」「出去的呢」这类时间词/域动词+语气词）
+            # → 仅当输入是「同一话题的延续」形状（is_topic_followup：
+            #   ① 省略式追问白名单「昨天呢」「那上周呢」「出去的呢」；
+            #   ② 延续信号片段「这一周呢」「那会议室呢」——≤12 字、带呢/吧结尾
+            #      或那/这/还有开头，且不含完整问句特征）
             #   才视为省略式追问：
             #   用上一轮原问题拼接本轮输入重新分类；命中业务域则按继承式启动——
             #   拼接串只喂分类器，槽位只用本轮输入抽取（拼接串整体抽槽会把
@@ -2119,9 +2207,17 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
             #   上轮查询重跑一遍（2026-09-23 冒烟：车辆完成后问「今天是哪天」
             #   被拼成停车查询重答；用户裁定 2026-09-23）
             elif (top_intent == "other" and active_state is not None
-                  and active_state.done and is_ellipsis_followup(query)):
+                  and active_state.done and is_topic_followup(query)):
                 merged_query = f"{active_state.original_query} {query}"
                 merged_intent = (await classify_intent(merged_query))["intent"]
+                # 拼接后仍判不出域，但本轮已被认定为话题延续（如「这一周呢」）：
+                # 这类输入本身几乎不含业务信息，语义等价于"上轮问题换个参数再问一次"，
+                # 直接沿用上一轮所在业务域，避免掉进兜底 agent 的"无法解决"话术
+                if merged_intent == "other" and active_state.module in MODULE_HANDLERS:
+                    logging.info(
+                        f"[话题延续] 拼接分类仍为 other，沿用上轮业务域 {active_state.module}，本轮输入：{query}"
+                    )
+                    merged_intent = active_state.module
                 if merged_intent in MODULE_HANDLERS:
                     logging.info(
                         f"[省略式追问] 拼接上轮问题({active_state.module})重新分类命中 {merged_intent}，本轮输入：{query}"
@@ -2594,6 +2690,9 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
         # except Exception as e:
         #     await websocket.send_text(json.dumps({"error": str(e)}))
 
+    # 连接结束：把最后一轮还没落盘的聊天记录写掉
+    websocket.flush()
+
     # 会话结束：释放知识库直连客户端的 MCP/HTTP 会话
     if kb_pipeline is not None:
         try:
@@ -2655,40 +2754,156 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
         await websocket.close()
         return
 
+    collector = DocDataCollector(llm)
+    # 本连接内缓存 MCP 业务工具，避免每次生成都重新连接所有 sidecar
+    mcp_tools = None
+
+    async def send_event(payload: dict):
+        """报告生成过程中的结构化进度事件。"""
+        return await safe_send_message(
+            websocket,
+            {"event": "custom", "data": _safe_serialize(payload)},
+        )
+
+    async def finish_with_error(message: str):
+        await send_event({"type": "error", "content": message})
+        await websocket.send_text(json.dumps({"status": "done"}, ensure_ascii=False))
+
     while True:
         try:
             # 接收前端传入的JSON数据
             data = await websocket.receive_text()
-            query = json.loads(data).get("query")
-            style= json.loads(data).get("style")
-            if not query:
-                await websocket.send_text(json.dumps({"error": "empty query"}))
-                continue
-            
-# ========== 核心：调用pipeline的流式接口 ==========
- 
-            # 假设 agent 是通过 create_agent 创建的，并且支持 astream
-            async for chunk in doc_gen_pipeline.astream_run(query,style, user_id, session_id):
-                text = _safe_serialize(chunk)
-              
-                # 把 AIMessageChunk 信息过滤掉
-                if(text['event'] != 'token'):
-                    # 如果是完成事件，添加下载URL
-                    if (text.get('event') == 'custom' and 
-                        text.get('data', {}).get('type') == 'final_file'):
-                        # 添加静态文件访问URL
-                        file_name = text['data'].get('file_name')
-                       
-                    
-                    if not await safe_send_message(websocket, text):
-                        return
-                
-            await websocket.send_text(json.dumps({"status": "done"}))
-            
-            logging.info(f"answer done -- {user_id}-{session_id}")
+            payload = json.loads(data)
+            instruction = (payload.get("instruction") or "").strip()
+            query = payload.get("query")
+            style = payload.get("style")
 
+            if not instruction and not query:
+                await finish_with_error("缺少生成指令或报告数据")
+                continue
+
+            if instruction:
+                # ========== 新链路：自然语言指令 → 真实业务数据 → 报告 ==========
+                await send_event({
+                    "type": "doc_step", "step": "parse", "status": "running",
+                    "message": "正在理解生成指令…",
+                })
+
+                if not mcp_tools:
+                    await send_event({
+                        "type": "doc_step", "step": "connect", "status": "running",
+                        "message": "正在连接园区数据服务…",
+                    })
+                    try:
+                        mcp_tools = await asyncio.wait_for(
+                            get_mcp_tools("mcp_client/mcp_server_config.yaml"),
+                            timeout=30.0,
+                        )
+                    except Exception as e:
+                        logging.error(f"报告数据服务工具加载失败: {e}")
+                        mcp_tools = []
+                    await send_event({
+                        "type": "doc_step",
+                        "step": "connect",
+                        "status": "done" if mcp_tools else "failed",
+                        "message": (
+                            f"数据服务已连接（{len(mcp_tools)} 个工具）"
+                            if mcp_tools else "数据服务连接失败"
+                        ),
+                    })
+
+                overrides = {
+                    k: payload.get(k)
+                    for k in (
+                        "company", "start_date", "end_date", "dimensions",
+                        "period", "topics",
+                    )
+                    if payload.get(k)
+                }
+                params = await collector.parse_instruction(instruction, overrides)
+                await send_event({"type": "doc_params", **params})
+                await send_event({
+                    "type": "doc_step", "step": "parse", "status": "done",
+                    "message": "已解析生成指令",
+                })
+
+                if not mcp_tools:
+                    await finish_with_error(
+                        "园区数据服务未连接，无法获取真实业务数据。"
+                        "请确认 Java MCP sidecar 已启动后重试。"
+                    )
+                    continue
+
+                tool_map = {t.name: t for t in mcp_tools}
+                dimension_data = await collector.collect(params, tool_map, send_event)
+                if not any(dimension_data.values()):
+                    await finish_with_error("未获取到任何维度的业务数据，报告未生成")
+                    continue
+
+                query = json.dumps(
+                    {
+                        "company": params.get("company", "园区"),
+                        "start_date": params.get("start_date"),
+                        "end_date": params.get("end_date"),
+                        "dimensions": params.get("dimensions"),
+                        "data": dimension_data,
+                    },
+                    ensure_ascii=False,
+                )
+            else:
+                # ========== 兼容旧链路：前端直接传完整业务数据 ==========
+                try:
+                    query_obj = json.loads(query) if isinstance(query, str) else query
+                except (ValueError, TypeError):
+                    await finish_with_error("query 不是合法的 JSON")
+                    continue
+                if not isinstance(query_obj, dict):
+                    await finish_with_error("query 必须是 JSON 对象")
+                    continue
+                if not query_obj.get("data"):
+                    await finish_with_error("缺少报告数据 data，拒绝生成空报告")
+                    continue
+
+            await send_event({
+                "type": "doc_step", "step": "generate", "status": "running",
+                "message": "正在生成报告章节…",
+            })
+
+            # ========== 核心：调用pipeline的流式接口 ==========
+            async for chunk in doc_gen_pipeline.astream_run(query, style, user_id, session_id):
+                text = _safe_serialize(chunk)
+
+                # 把 AIMessageChunk 信息过滤掉
+                if text.get('event') == 'token':
+                    continue
+
+                # 完成事件：确保带上可访问的下载地址
+                if (text.get('event') == 'custom'
+                        and text.get('data', {}).get('type') == 'final_file'):
+                    file_name = text['data'].get('file_name')
+                    if file_name and not text['data'].get('download_url'):
+                        text['data']['download_url'] = f"/reports/{quote(file_name)}"
+                    await send_event({
+                        "type": "doc_step", "step": "generate", "status": "done",
+                        "message": "报告生成完成",
+                    })
+
+                if not await safe_send_message(websocket, text):
+                    return
+
+            await websocket.send_text(json.dumps({"status": "done"}, ensure_ascii=False))
+
+            logging.info(f"doc done -- {user_id}-{session_id}")
+
+        except WebSocketDisconnect:
+            logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+            return
         except Exception as e:
-            await websocket.send_text(json.dumps({"error": str(e)}))
+            logging.error(f"报告生成异常: {e}", exc_info=True)
+            try:
+                await finish_with_error(f"报告生成失败：{str(e)}")
+            except Exception:
+                return
 
 
 '''

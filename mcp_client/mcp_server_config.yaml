@@ -3,81 +3,90 @@ mcp_servers:
   # 端点路径是 /mcp/personStatus（与 Java 侧车 PersonStatusMcpServerConfig 一致）
   # 根据部署方式二选一：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/personStatus
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/personStatus
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/personStatus
   local:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/personStatus
+    # url: http://10.204.146.44:2222/mcp/personStatus
+    url: http://10.204.130.155:2222/mcp/personStatus
 
   # Java MCP Sidecar - 安防态势模块
   # 端点路径是 /mcp/securityStatus（与 Java 侧车 SecurityStatusMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/securityStatus
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/securityStatus
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/securityStatus
   security:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/securityStatus
+    # url: http://10.204.146.44:2222/mcp/securityStatus
+    url: http://10.204.130.155:2222/mcp/securityStatus
 
   # Java MCP Sidecar - 食堂管理模块
   # 端点路径是 /mcp/canteen（与 Java 侧 DiningHallMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/canteen
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/canteen
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/canteen
   canteen:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/canteen
+    # url: http://10.204.146.44:2222/mcp/canteen
+    url: http://10.204.130.155:2222/mcp/canteen
 
   # Java MCP Sidecar - 车辆态势模块
   # 端点路径是 /mcp/vehicleStatus（与 Java 侧车 VehicleStatusMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/vehicleStatus
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/vehicleStatus
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/vehicleStatus
   vehicle:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/vehicleStatus
+    # url: http://10.204.146.44:2222/mcp/vehicleStatus
+    url: http://10.204.130.155:2222/mcp/vehicleStatus
 
   # Java MCP Sidecar - 信息发布模块
   # 端点路径是 /mcp/information（与 Java 侧 InfoPublishMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/information
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/information
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/information
   information:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/information
+    # url: http://10.204.146.44:2222/mcp/information
+    url: http://10.204.130.155:2222/mcp/information
 
   # Java MCP Sidecar - 能源态势模块
   # 端点路径是 /mcp/energyStatus（与 Java 侧 EnergyMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/energyStatus
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/energyStatus
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/energyStatus
   energy:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/energyStatus
+    # url: http://10.204.146.44:2222/mcp/energyStatus
+    url: http://10.204.130.155:2222/mcp/energyStatus
 
   # Java MCP Sidecar - 会议管理模块
   # 端点路径是 /mcp/meetingStatus（与 Java 侧 MeetingMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/meetingStatus
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/meetingStatus
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/meetingStatus
   meeting:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/meetingStatus
+    # url: http://10.204.146.44:2222/mcp/meetingStatus
+    url: http://10.204.130.155:2222/mcp/meetingStatus
 
   # Java MCP Sidecar - 消防态势模块（/mcp/fire，与 Java 侧 FireMcpServerConfig 一致）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/fire
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/fire
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/fire
   fire:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/fire
+    # url: http://10.204.146.44:2222/mcp/fire
+    url: http://10.204.130.155:2222/mcp/fire
 
   # Java MCP Sidecar - 周界态势模块（/mcp/perimeter，与 Java 侧 PerimeterMcpServerConfig 一致）
   # 工具：perimeter:getKeyMetrics / getAreaOverview / getPerimeterAlarmStats / getAlarmOverview
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/perimeter
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/perimeter
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/perimeter
   perimeter:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/perimeter
+    # url: http://10.204.146.44:2222/mcp/perimeter
+    url: http://10.204.130.155:2222/mcp/perimeter
 
   # Java MCP Sidecar - 设备态势模块（/mcp/device，与 Java 侧 DeviceMcpServerConfig 一致）
   # 工具：设备态势统计（device:getEquipClass / getCategoryHealth / getMonthMaintenance /
@@ -85,10 +94,11 @@ mcp_servers:
   #      getGbOnlinePercentage / getMjOnlinePercentage）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/device
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/device
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/device
   device:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/device
+    # url: http://10.204.146.44:2222/mcp/device
+    url: http://10.204.130.155:2222/mcp/device
 
   # Java MCP Sidecar - 设备查询模块（/mcp/devicequery，
   # 与 Java 侧 PlatformDeviceQueryMcp 一致，工具名前缀 device_query:）
@@ -105,19 +115,21 @@ mcp_servers:
   #      其中 5 个接口与 /mcp/device 重叠（device:getEquipClass 等），别混用。
   # 部署方式同上：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/devicequery
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/devicequery
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/devicequery
   devicequery:
     transport: streamable_http
     url: http://10.204.146.44:2222/mcp/devicequery
+    url: http://10.204.130.155:2222/mcp/devicequery
 
   # Java MCP Sidecar - 综合态势总览模块（/mcp/overview，与 Java 侧 OverviewMcpServerConfig 一致）
   # 工具：overview:getBasicInfo / overview:getDeviceHealth（接口文档 §2.1）
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/overview
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/overview
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/overview
   overview:
     transport: streamable_http
     url: http://10.204.146.44:2222/mcp/overview
+    url: http://10.204.130.155:2222/mcp/overview
 
   # Java MCP Sidecar - 孪生巡检模块（/mcp/inspection，与 Java 侧 InspectionMcpServerConfig 一致）
   # 工具：inspection:getTodayInspection / getTodayTasks / getInspectionStatistics / getInspectionExecutionStatus
@@ -125,10 +137,11 @@ mcp_servers:
   #              /screenPatrol/statistics、/screenPatrol/executionStatus
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/inspection
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/inspection
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/inspection
   inspection:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/inspection
+    # url: http://10.204.146.44:2222/mcp/inspection
+    url: http://10.204.130.155:2222/mcp/inspection
 
   # Java MCP Sidecar - 知识库检索模块（/mcp/knowledge，与 Java 侧 KnowledgeMcpServerConfig 一致）
   # 工具：ragflow:searchKnowledge(question, datasetIds) / ragflow:listDatasets()
@@ -142,10 +155,11 @@ mcp_servers:
   # app.py 直接交给 graph/knowledge_qa_langgraph.py 专用管线。
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/knowledge
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/knowledge
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/knowledge
   knowledge:
     transport: streamable_http
-    url: http://10.204.146.44:2222/mcp/knowledge
+    # url: http://10.204.146.44:2222/mcp/knowledge
+    url:  http://10.204.130.155:2222/mcp/knowledge
     direct_client: true
 
   # Java MCP Sidecar - UE 3D 场景控制模块（/mcp/scene）
@@ -163,7 +177,7 @@ mcp_servers:
   # sidecar 动作超时 15s，客户端超时取 25s；动作返回只代表"已下发"，UE 不回执。
   # 部署方式与人员态势一致：
   # - Java 跑在宿主机：url: http://10.204.146.44:2222/mcp/scene
-  # - Java 跑在 Docker 且与 Python 同网络：url: http://mcp-sidecar:2222/mcp/scene
+  # - Java 跑在 Docker 且与 Python 同网络：url: http://10.204.130.155:2222/mcp/scene
   scene:
     transport: streamable_http
     url: http://10.204.146.44:2222/mcp/scene

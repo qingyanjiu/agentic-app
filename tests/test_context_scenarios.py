@@ -471,7 +471,7 @@ class TestEllipsisSequence:
 
 # ============================================================
 # 情况 1.5 省略式追问白名单门（规格快照）
-# 快照自 app.py:1461-1493 的 _ELLIPSIS_FOLLOWUP_RE / is_ellipsis_followup：
+# 快照自 app.py 的 _ELLIPSIS_FOLLOWUP_RE / is_ellipsis_followup（2026-11-11 同步裸时间跨度分支）：
 # other 且上轮 done 的输入，只有「时间词/域动词 + 语气词」的省略句
 # （昨天呢/那上周呢/出去的呢）才拼接上轮问题重新分类；其余 other
 # （今天日期/你好/你是谁…）直接走 other 兜底，不被上轮问题拽回业务域
@@ -485,6 +485,10 @@ _ELLIPSIS_FOLLOWUP_SNAPSHOT = re.compile(
     r"(?:的时候)?的?(?:呢|吗|么|怎么样|咋样|又如何|再看看|看看|又是多少|有多少)"
     r"|(?:出去|进来|进入|离开|离园|入园|来了?|走了?)(?:的人)?的?(?:呢|人数|有多少|多少)"
     r"|(?:大前天|大后天|前天|后天|今天|明天|昨天|上周|本周|下周|上个月|上月|这个月|本月|下个月|下月|今年|去年|前年|刚才|现在|(?:今天|昨天|明天)?(?:早上|上午|中午|下午|晚上))的?(?:出去|进来|进入|离开|离园|入园|来了?|走了?)(?:的人)?的?(?:呢|人数|有多少|多少)"
+    # ④ 裸时间跨度（按天数追问时的回答）：这两天 / 近三天 / 三天 / 近一周 / 这个月
+    r"|(?:这|那|近|最近|前|过去)(?:一|两|二|三|四|五|六|七|八|九|十|\d{1,2}|几)(?:个)?天(?:内|里)?"
+    r"|(?:一|两|二|三|四|五|六|七|八|九|十|\d{1,2}|几)(?:个)?(?:天|周|星期|月)"
+    r"|(?:本|这|下|上|近|最近|前|过去)(?:一)?(?:个)?(?:周|星期|月)"
     r")"
     r"[吧呢吗啊呀]?$"
 )
@@ -516,6 +520,17 @@ class TestEllipsisGateSnapshot:
             "现在怎么样",
             "今天有多少",
             "昨天呢？",       # 带标点归一后放行
+            # 裸时间跨度（2026-11-11 线上案例：追问天数时回「这两天」掉天气兜底）
+            "这两天",
+            "这三天",
+            "那两天",
+            "近三天",
+            "近四天",
+            "最近一周",
+            "本周",
+            "这个月",
+            "近一个月",
+            "三天",
         ],
     )
     def test_ellipsis_shaped_passes(self, query):
@@ -537,8 +552,66 @@ class TestEllipsisGateSnapshot:
             "张三现在在哪里",     # 判不进域的完整问法也不该被拽回
             "停车场还有多少空位",  # 完整业务问句走正常分类，与省略门无关
             "昨天的离开人数是多少",  # 完整问句不是省略形状
+            "近三天天气怎么样",      # 带时间跨度的完整问句，不是裸时间补参
+            "这两天有什么会",        # 同上
         ],
     )
     def test_non_ellipsis_goes_to_other(self, query):
         """非省略形状 → 门拦下，直接走 other 兜底，不拼接"""
         assert _is_ellipsis_followup_snapshot(query) is False, f"{query!r} 应被拦下"
+
+
+# ============================================================
+# 话题延续门（2026-11-11 补充）：情况 1.5 改用 is_topic_followup
+# = 省略式追问白名单 OR 延续信号片段（呢/吧结尾，或 那/这/还有 开头，且不含完整问句特征）
+# 背景：信息发布答完后问「这一周呢」被判 other、掉进天气兜底 Agent
+# ============================================================
+_TOPIC_SIGNAL_SNAPSHOT = re.compile(
+    r"(?:呢|吧|的话)[\s，,。.!！?？~～]*$|^(?:那|这|还有|再|另外|然后)"
+)
+_INDEPENDENT_QUESTION_SNAPSHOT = re.compile(
+    r"日期|时间|几号|几点|星期几|哪天|哪一天|为什么|怎么|什么|哪个|哪些|"
+    r"哪儿|哪里|在哪|谁|是否|有没有|多少|天气|温度|你是谁|叫什么"
+)
+
+
+def _is_topic_followup_snapshot(query: str) -> bool:
+    if not query or len(query.strip()) > 12:
+        return False
+    if _is_ellipsis_followup_snapshot(query):
+        return True
+    q = query.strip()
+    if _INDEPENDENT_QUESTION_SNAPSHOT.search(q):
+        return False
+    return bool(_TOPIC_SIGNAL_SNAPSHOT.search(q))
+
+
+class TestTopicFollowupSnapshot:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "这一周呢",      # 线上案例
+            "那上周呢",
+            "上个月吧",
+            "还有呢",
+            "这周",
+            "这两天",
+        ],
+    )
+    def test_followup_passes(self, query):
+        assert _is_topic_followup_snapshot(query) is True, f"{query!r} 应放行"
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "今天是哪天",     # 2026-09-23 冒烟翻车句
+            "今天日期",
+            "现在几点",
+            "你是谁",
+            "讲个笑话",
+            "今天天气不错",
+            "近三天天气怎么样",
+        ],
+    )
+    def test_independent_question_blocked(self, query):
+        assert _is_topic_followup_snapshot(query) is False, f"{query!r} 应被拦下"
