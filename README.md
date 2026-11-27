@@ -46,6 +46,7 @@
 ### 文档生成能力
 - **智能生成**: 根据数据模板自动生成Word文档
 - **统计报告**: 支持安防、能耗、运营等多类型报告
+- **PDF 导出**: 服务端用 LibreOffice 把 docx 转成 PDF，排版与 Word 成品一致（需安装 LibreOffice，见「Docker开发环境」）
 - **流式输出**: 支持生成过程实时反馈
 
 ## 🏗️ 系统架构
@@ -275,6 +276,33 @@ cd /root/agentic-app
 export Agent_mode=loop
 python app.py 或者 python -m uvicorn app:app --host 0.0.0.0 --port 8001 --reload
 ```
+
+### 报告 PDF 导出依赖（LibreOffice）
+
+`/gen_doc` 的「下载 PDF」由**后端把已生成的 docx 转成 PDF**（与 Word 成品同一份渲染），
+需要运行后端的容器里安装 LibreOffice 和中文字体。**没装时 DOCX 下载不受影响，只有 PDF 会报错。**
+
+```bash
+# 在运行后端的容器内执行（Debian/Ubuntu；nogui 版更轻，headless 转换足够）
+apt-get update
+apt-get install -y --no-install-recommends libreoffice-writer-nogui fonts-noto-cjk
+
+# 验证
+soffice --version
+```
+
+```bash
+# 以本项目常用的开发容器名为例
+docker exec -it langchain-agent-dev bash -lc \
+  'apt-get update && apt-get install -y --no-install-recommends libreoffice-writer-nogui fonts-noto-cjk'
+```
+
+- 后端启动日志会打印 `报告 PDF 转换：LibreOffice = /usr/bin/soffice`；
+  也可访问 `GET /health/pdf` 查看当前后端进程找到的 soffice 路径与 PATH。
+- LibreOffice 不在 PATH 里时用环境变量指定：`SOFFICE_BIN=/path/to/soffice`；
+  转换超时默认 120 秒，可用 `PDF_CONVERT_TIMEOUT` 调整。
+- ⚠️ `apt-get install` 写的是容器可写层，`docker compose up --force-recreate` 或重建镜像后会丢失。
+  长期使用请把上面的安装命令写进 Dockerfile，或安装后 `docker commit` 固化镜像。
 
 ### 本地启动
 ```bash

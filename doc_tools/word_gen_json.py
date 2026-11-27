@@ -434,8 +434,7 @@ class CustomWordGenerator:
             return
         
         table_config = self.styles_config["table"]
-        col_width = table_config["column_width"].get("default", Cm(6))
-        
+
         # 添加表格标题
         if title:
             self.add_paragraph(title, style="normal", style_override={
@@ -453,10 +452,9 @@ class CustomWordGenerator:
         table = self.doc.add_table(rows=num_rows, cols=num_cols)
         table.style = table_config["default_style"]
         table.autofit = False
-        
-        # 设置列宽
-        for col in table.columns:
-            col.width = col_width
+
+        # 设置列宽：超出版面宽度时自动压缩，避免 WPS/Word 里表格突出版心
+        self._fit_table_columns(table, num_cols)
         
         # 填充表头
         if headers:
@@ -540,7 +538,43 @@ class CustomWordGenerator:
         
         # 表格居中
         table.alignment = WD_TABLE_ALIGNMENT.CENTER
-        self.doc.add_paragraph()
+
+    def _fit_table_columns(self, table, num_cols: int):
+        """把表格压进版心宽度。
+
+        WPS 对 tblGrid 的固定列宽很敏感：默认 6cm × 列数，三列就 18cm，
+        超过 A4 减去左右页边距后的版心宽度（约 14.7cm），表格右边缘会
+        直接跑出页面。这里按「配置列宽」和「版心宽度 / 列数」取小值，
+        同时写 gridCol 和每个单元格的宽度，保证 WPS / Word 一致。
+        """
+        if not self.doc or num_cols <= 0:
+            return
+
+        section = self.doc.sections[-1]
+        usable_width = int(
+            section.page_width - section.left_margin - section.right_margin
+        )
+        configured = (
+            self.styles_config.get("table", {})
+            .get("column_width", {})
+            .get("default", Cm(6))
+        )
+        col_width = min(int(configured), usable_width // num_cols)
+
+        for col in table.columns:
+            col.width = col_width
+        for row in table.rows:
+            for cell in row.cells:
+                cell.width = col_width
+
+        # 同时写明整表宽度（dxa = 1/20 磅），避免 WPS 按 auto 重新算宽
+        tbl_pr = table._tbl.tblPr
+        tbl_width = tbl_pr.find(qn('w:tblW'))
+        if tbl_width is None:
+            tbl_width = OxmlElement('w:tblW')
+            tbl_pr.append(tbl_width)
+        tbl_width.set(qn('w:type'), 'dxa')
+        tbl_width.set(qn('w:w'), str(col_width * num_cols // 635))
 
     def add_picture(self, image_path: str, width_cm: float = 14.5, caption: str = "") -> Optional[str]:
         """插入一张图片（可选图注），图片缺失/插入失败时跳过并返回 None。"""
@@ -643,21 +677,78 @@ class CustomWordGenerator:
         shading.set(qn('w:fill'), color_hex)
         cell._tc.get_or_add_tcPr().append(shading)
     
+    @staticmethod
+    def _is_table_separator(line: str) -> bool:
+        """判断 Markdown 表格的分隔行（|---|---|）。"""
+        cells = [cell.strip() for cell in line.strip().strip('|').split('|')]
+        return bool(cells) and all(re.fullmatch(r':?-{3,}:?', cell) for cell in cells)
+
+    @staticmethod
+    def _collect_table_lines(lines: List[str], start: int):
+        """收集一张 Markdown 表格，返回 (table_lines, next_index)。
+
+        模型偶尔会把一行表格折成多行（或内容里带换行），只按「以 | 开头且
+        以 | 结尾」整行匹配会让这一行掉进正文。这里从 | 开头开始，一直拼到
+        出现结尾 | 为止，下一行不再是表格行时结束整张表。
+        """
+        table_lines: List[str] = []
+        buffer = ''
+        i = start
+
+        while i < len(lines):
+            stripped = lines[i].strip()
+            if not stripped:
+                break
+            if buffer:
+                # 上一行没有闭合，拼上当前行（可能是折行的同一行表格）
+                buffer = f"{buffer} {stripped}"
+            elif stripped.startswith('|'):
+                buffer = stripped
+            else:
+                break
+            i += 1
+
+            if buffer.endswith('|'):
+                table_lines.append(buffer)
+                buffer = ''
+                if i >= len(lines) or not lines[i].strip().startswith('|'):
+                    break
+
+        if buffer:
+            # 结尾缺竖线也收下，尽量不丢内容
+            table_lines.append(buffer)
+        return table_lines, i
+
     def _fix_escape_characters(self, text: str) -> str:
-        """修复转义字符"""
+        """修复转义字符（表格行不做断行处理）"""
         # 1. 清掉 HTML 空格（** 保留，交由 _add_text_runs 渲染为粗体）
         text = text.replace('&nbsp;&nbsp;', '')
-        # 2. 给 1、2、3、 前面加换行
-        text = re.sub(r'(\d+、)', r'\n\1', text)
-        # 3. 给 (a)、(b)、(c)、 前面加换行（支持中英文括号） 
-        text = re.sub(r'(?<!\n)(（[ａ-ｚA-Z]）、?)', r'\n\n\1', text)
-        # 4. 基础换行清理（保留你原来的逻辑）
+        # 2. 基础换行清理（先把转义换行还原）
         text = text.replace('\\n', '\n').replace('  \n', '\n').replace('<br>', '\n')
-        # text = re.sub(r'^-\([a-zA-Z0-9]\)\s*', '', text)
-        # text = re.sub(r'([（(]\d+[）)])、', r'\n\1、', text)
-        # 5. 多余空行清理（最终整洁）
-        # text = re.sub(r'\n+', '\n', text).strip()
-        return text.strip()
+
+        # 3. 给 1、2、3、/（a） 前面加换行。
+        #    表格行必须跳过：单元格里出现「100、」时如果插进换行，整行
+        #    不再以 | 结尾，表格解析会把这一行拆成正文段落（指标表首行散架）。
+        fixed_lines = []
+        in_table = False
+        for raw in text.split('\n'):
+            stripped = raw.strip()
+            if not stripped:
+                in_table = False
+                fixed_lines.append(raw)
+                continue
+            if stripped.startswith('|'):
+                in_table = True
+                fixed_lines.append(raw)
+                continue
+            # 表格行被模型折行后，续行不以 | 开头，同样不能被拆断
+            if in_table:
+                fixed_lines.append(raw)
+                continue
+            line = re.sub(r'(\d+、)', r'\n\1', raw)
+            line = re.sub(r'(?<!\n)(（[ａ-ｚA-Z]）、?)', r'\n\n\1', line)
+            fixed_lines.append(line)
+        return '\n'.join(fixed_lines).strip()
     
     def add_markdown_content(self, markdown_text: str):
         """添加Markdown内容（样式受配置控制）"""
@@ -667,8 +758,9 @@ class CustomWordGenerator:
         
         while i < len(lines):
             line = lines[i].rstrip()
+            # 空行直接跳过：段落样式自带行高/段距，再输出空段落会在
+            # Word 里形成大片额外换行。需要留白的地方靠标题的段前距控制。
             if not line:
-                self.doc.add_paragraph()
                 i += 1
                 continue
             
@@ -695,19 +787,26 @@ class CustomWordGenerator:
                     i += 1
                 continue
 
-            # 表格
-            if '|' in line and re.match(r'^\|.*\|$', line):
-                table_lines = []
-                while i < len(lines) and '|' in lines[i] and re.match(r'^\|.*\|$', lines[i]):
-                    table_lines.append(lines[i])
-                    i += 1
+            # 表格：只要以 | 开头就按表格收集，被折成多行的单行会自动拼回
+            if line.lstrip().startswith('|'):
+                table_lines, i = self._collect_table_lines(lines, i)
                 if len(table_lines) >= 2:
-                    headers = [cell.strip() for cell in table_lines[0].split('|')[1:-1]]
-                    data_start = 2 if '---' in table_lines[1] else 1
-                    data = []
-                    for line in table_lines[data_start:]:
-                        data.append([cell.strip() for cell in line.split('|')[1:-1]])
+                    if self._is_table_separator(table_lines[1]):
+                        headers = [cell.strip() for cell in table_lines[0].split('|')[1:-1]]
+                        data_rows = table_lines[2:]
+                    else:
+                        # 模型漏了分隔行：整张表都当数据，避免把第一行数据
+                        # 染成表头（截图里的「2 | 安防告警总数」蓝底行）
+                        headers = None
+                        data_rows = table_lines
+                    data = [
+                        [cell.strip() for cell in row.split('|')[1:-1]]
+                        for row in data_rows
+                    ]
                     self.add_table(data, headers=headers)
+                else:
+                    # 只有一行，说明不是完整表格，按正文兜底
+                    self.add_paragraph(table_lines[0] if table_lines else line)
                 continue
 
             # 普通段落
@@ -719,6 +818,14 @@ class CustomWordGenerator:
                 para_text += ' ' + lines[i].strip()
                 i += 1
             self.add_paragraph(para_text)
+
+        # Word 要求正文不能以表格收尾（否则 WPS/Word 打开时可能报错或自动补空行）
+        body_children = [
+            child for child in self.doc.element.body.iterchildren()
+            if child.tag != qn('w:sectPr')
+        ]
+        if body_children and body_children[-1].tag == qn('w:tbl'):
+            self.doc.add_paragraph()
     
     def save_to_stream(self, stream: BytesIO) -> bool:
         """

@@ -191,11 +191,9 @@ class GenDocPipeline:
             end_date = state.get("end_date", "未知时间")
             dimension = state.get("dimension", "综合")
          
-            # 添加主标题
+            # 添加主标题（标题样式自带段后距，不再额外插空段落）
             title = f"{company}智慧运营分析报告"
             self.word_generator.add_heading(title, level=1)
-            # 添加一个空行
-            self.word_generator.add_paragraph("")
 
             logging.info("Word文档标题添加完成")
             
@@ -236,8 +234,7 @@ class GenDocPipeline:
        # 添加章节内容到Word
 
         self.word_generator.add_markdown_content(chapter_content)
-        self.word_generator.add_paragraph("")
-    # 调用save前再次校验路径 
+    # 调用save前再次校验路径
         if not self.word_file_path or self.word_file_path.strip() == "":
             timestamp = int(time.time())
             self.word_file_path = f"report_fallback_{timestamp}.docx"

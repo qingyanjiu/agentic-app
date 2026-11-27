@@ -46,7 +46,7 @@
                 "space_before": 12,
                 "space_after": 6,
                 "keep_with_next": true,
-                "page_break_before": true
+                "page_break_before": false
             },
             "outline_level": 2
         },

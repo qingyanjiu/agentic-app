@@ -3,6 +3,11 @@ import base64
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
 from typing import Optional
 
 # ---- .env 支持（可选）----
@@ -98,6 +103,128 @@ REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 os.makedirs(REPORT_DIR, exist_ok=True)
 # 将 reports 目录挂载为静态目录，前端可直接访问 /reports/文件名.docx 下载
 app.mount("/reports", StaticFiles(directory=REPORT_DIR), name="reports")
+
+# ---- 报告 PDF 导出（docx -> pdf，与 Word 成品同一份渲染） ----
+# 依赖服务器上的 LibreOffice；可用 SOFFICE_BIN 指定可执行文件路径。
+_PDF_CONVERT_LOCK = threading.Lock()
+
+
+# Debian/Ubuntu、CentOS、macOS 常见安装位置；PATH 被裁剪时也能找到
+_SOFFICE_CANDIDATES = (
+    "/usr/bin/soffice",
+    "/usr/bin/libreoffice",
+    "/usr/lib/libreoffice/program/soffice",
+    "/usr/lib/libreoffice/program/soffice.bin",
+    "/usr/lib64/libreoffice/program/soffice",
+    "/usr/lib64/libreoffice/program/soffice.bin",
+    "/usr/local/bin/soffice",
+    "/opt/libreoffice/program/soffice",
+    "/opt/libreoffice*/program/soffice",
+    "/snap/bin/libreoffice",
+    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+)
+
+
+def _find_soffice() -> Optional[str]:
+    """定位 LibreOffice 可执行文件。"""
+    configured = os.environ.get("SOFFICE_BIN", "").strip()
+    if configured and os.path.isfile(configured):
+        return configured
+
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    import glob as _glob
+
+    for pattern in _SOFFICE_CANDIDATES:
+        for candidate in _glob.glob(pattern):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+
+    program_files = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ]
+    for base in program_files:
+        for candidate in _glob.glob(os.path.join(base, "LibreOffice*", "program", "soffice.exe")):
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+logger.info("报告 PDF 转换：LibreOffice = %s", _find_soffice() or "未找到")
+
+
+@app.get("/health/pdf")
+async def health_pdf():
+    """排查 PDF 转换环境：确认当前后端进程能否找到 LibreOffice。"""
+    return {
+        "soffice": _find_soffice(),
+        "SOFFICE_BIN": os.environ.get("SOFFICE_BIN", ""),
+        "PATH": os.environ.get("PATH", ""),
+    }
+
+
+def _convert_docx_to_pdf(docx_path: str) -> str:
+    """用 LibreOffice 把 docx 转成 pdf，返回 PDF 绝对路径。
+
+    转换在服务器上完成，内容和排版与下载的 Word 完全一致；同一个 docx
+    只转一次（PDF 比 docx 新就直接复用）。
+    """
+    pdf_path = os.path.splitext(docx_path)[0] + ".pdf"
+    try:
+        if os.path.getmtime(pdf_path) >= os.path.getmtime(docx_path):
+            return pdf_path
+    except OSError:
+        pass
+
+    soffice = _find_soffice()
+    if not soffice:
+        raise RuntimeError(
+            "服务器未安装 LibreOffice，无法把 Word 转成 PDF；"
+            "请安装 libreoffice-writer（或设置 SOFFICE_BIN）后重试"
+        )
+
+    out_dir = os.path.dirname(docx_path) or REPORT_DIR
+    timeout = int(os.environ.get("PDF_CONVERT_TIMEOUT", "120"))
+
+    with _PDF_CONVERT_LOCK:
+        # 等锁期间可能已经被另一个请求转好了
+        try:
+            if os.path.getmtime(pdf_path) >= os.path.getmtime(docx_path):
+                return pdf_path
+        except OSError:
+            pass
+
+        # 独立 profile，避免并发调用时争用默认的 LibreOffice 用户配置
+        profile_dir = tempfile.mkdtemp(prefix="lo-pdf-")
+        cmd = [
+            soffice,
+            f"-env:UserInstallation={Path(profile_dir).resolve().as_uri()}",
+            "--headless",
+            "--norestore",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            out_dir,
+            docx_path,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"PDF 转换超时（>{timeout}s）")
+        finally:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+
+    if not os.path.isfile(pdf_path):
+        detail = (
+            (proc.stderr or b"").decode("utf-8", "ignore").strip()
+            or (proc.stdout or b"").decode("utf-8", "ignore").strip()
+        )
+        raise RuntimeError(detail[:200] or "LibreOffice 未生成 PDF 文件")
+    return pdf_path
 from fastapi.staticfiles import StaticFiles
 
 # 挂载静态文件目录
@@ -3146,7 +3273,7 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
             # 这里把文件按 base64 分块推回去。文件只在"生成它的那个智能体实例"上，
             # 用 HTTP /reports 可能落到另一个实例而 404。
             action = str(payload.get("action") or "").strip()
-            if action in ("download", "download_report"):
+            if action in ("download", "download_report", "download_report_pdf"):
                 file_name = os.path.basename(str(payload.get("file_name") or "").strip())
                 if not file_name.lower().endswith(".docx"):
                     await send_event({"type": "report_file_error", "content": "文件名不合法"})
@@ -3160,6 +3287,30 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
                         "content": "报告文件不存在，请重新生成",
                     })
                     continue
+
+                want_pdf = (
+                    action == "download_report_pdf"
+                    or str(payload.get("format") or "").strip().lower() == "pdf"
+                )
+                if want_pdf:
+                    # LibreOffice 转换是阻塞调用，放到线程里跑，避免卡住事件循环
+                    try:
+                        file_path = await asyncio.to_thread(_convert_docx_to_pdf, file_path)
+                    except Exception as exc:  # noqa: BLE001 - 失败原因原样回给前端
+                        logger.exception("报告转 PDF 失败: %s", file_path)
+                        await send_event({
+                            "type": "report_file_error",
+                            "file_name": file_name,
+                            "content": f"PDF 转换失败：{exc}",
+                        })
+                        continue
+                    file_name = os.path.basename(file_path)
+                    mime = "application/pdf"
+                else:
+                    mime = (
+                        "application/vnd.openxmlformats-officedocument"
+                        ".wordprocessingml.document"
+                    )
 
                 try:
                     with open(file_path, "rb") as f:
@@ -3175,10 +3326,6 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
                 # 分块发送：sidecar 的 WS 单帧/缓冲区可能只有 8KB，不能一次发整份文件
                 chunk_size = 6000
                 total = max(1, (len(encoded) + chunk_size - 1) // chunk_size)
-                mime = (
-                    "application/vnd.openxmlformats-officedocument"
-                    ".wordprocessingml.document"
-                )
                 for seq in range(total):
                     ok = await send_event({
                         "type": "report_file_chunk",
