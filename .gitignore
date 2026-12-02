@@ -40,6 +40,8 @@ global_config.json
 *.db
 memory_store.json
 memory_store.db
+memory_store.db-wal
+memory_store.db-shm
 
 # --- 生成物（报告、图片等）---
 *.docx

@@ -24,6 +24,7 @@ from typing import Any
 from .pipeline import ChatPipeline, PipelineResult, Session
 from .recent_entities import remember_entities
 from .rollout import RolloutDecision
+from .usage_client import UsageTrackingClient
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +108,9 @@ def build_pipeline(llm: Any) -> ChatPipeline:
     model = getattr(llm, "model_name", None) or getattr(llm, "model", "")
 
     client = AsyncOpenAI(base_url=base_url, api_key=api_key)
+    # Token 埋点：loop 不走 LangChain，所有模型调用都经过 chat.completions.create，
+    # 这里套一层代理统一采集 usage（见 usage_client.py）。
+    client = UsageTrackingClient(client, source="loop")
     registry = build_registry()
     return ChatPipeline(
         router=Router(),

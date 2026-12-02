@@ -62,6 +62,9 @@ from graph.twins_inspection_langgraph import build_twins_inspection_graph, load_
 from mcp_client.scene_mcp_client import SceneMcpClient
 from graph.scene_control_langgraph import build_scene_control_graph
 from memory.session_state import session_state, IntentState
+from memory.token_usage_store import set_turn
+from utils.turn_timer import TurnTimedWebSocket
+from admin_api import router as admin_api_router
 
 # docker开发环境
 # docker run -d -v /Users/louisliu/dev/AI_projects/agentic-app:/root/agentic-app --name langchain-agent-dev qingyanjiu/langchain:1.0.3 tail -f /dev/null
@@ -98,6 +101,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# 运营后台只读接口：独立大屏项目通过内部网络调用，见 admin_api/
+app.include_router(admin_api_router)
 # 挂载报告文件目录为静态文件服务（绝对路径，避免启动目录不同导致下载 404）
 REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 os.makedirs(REPORT_DIR, exist_ok=True)
@@ -254,6 +259,20 @@ logger.info(
 )
 @app.on_event("startup")
 async def startup():
+    if not (os.getenv("ADMIN_API_TOKEN") or "").strip():
+        logger.warning(
+            "[admin] 未设置 ADMIN_API_TOKEN，/admin/api/* 仅依赖内网隔离，"
+            "不要把 8001 暴露到公网"
+        )
+    # 埋点表在启动时建好：大屏接口不会因为「还没人提问」而查不到表
+    try:
+        from memory.chat_event_store import ensure_table as ensure_event_table
+        from memory.token_usage_store import ensure_table as ensure_token_table
+
+        ensure_token_table()
+        ensure_event_table()
+    except Exception as exc:  # 埋点初始化失败不影响服务启动
+        logger.warning(f"[startup] 埋点表初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
     from agent.intent import get_classifier
     await get_classifier()
@@ -2238,7 +2257,9 @@ session_id - 会话id，可以为空，为空就新建session
 @app.websocket("/chat/{user_id}/{session_id}")
 async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     await websocket.accept()# 接受客户端WebSocket连接
-    
+    # 计时代理：统计首字时长/总时长，识别 answer 与 done 事件（见 utils/turn_timer.py）
+    websocket = TurnTimedWebSocket(websocket)
+
     # 新对话，生成新的sessionid
     if (not session_id):
         session_id = uuid.uuid4()
@@ -2301,6 +2322,7 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 payload = pending_payloads.pop(0)
                 if payload is None:
                     logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+                    websocket.abort_turn()
                     pump_task.cancel()
                     return
             else:
@@ -2308,6 +2330,7 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 raw = await inbox.get()
                 if raw is None:
                     logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+                    websocket.abort_turn()
                     pump_task.cancel()
                     return
                 payload = json.loads(raw)
@@ -2321,6 +2344,17 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 continue
             # 从 payload 中获取用户输入
             query = payload.get("query", "")
+            # Token 埋点：标记这一轮的身份。loop 用 create_task 启动时会继承
+            # 当前上下文，所以下游不需要再层层传 user/session；每轮换一个
+            # request_id，用来把同一轮里的多次模型调用聚合成一次提问。
+            set_turn(
+                request_id=uuid.uuid4().hex,
+                user_id=user_id,
+                session_id=str(session_id),
+                source="graph",
+            )
+            # 开始计时：done/error 时写一行 t_chat_event（首字时长 + 总时长）
+            websocket.begin_turn()
             # 每轮开头打一行：谁、哪个会话、问了什么（排查时全靠它对齐时间线）
             logging.info(
                 f"[chat] 收到提问 user={user_id} session={session_id} "
@@ -2340,6 +2374,8 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                     await websocket.send_text(json.dumps({"status": "done"}))
                     continue
 
+                # 本轮来源改为 kb：同一 request_id 下，知识库链路的 token 单独归因
+                set_turn(source="kb")
                 async for chunk in kb_pipeline.astream_run(query, user_id, session_id):
                     text = _safe_serialize(chunk)
                     # 过滤 token 级事件，与主流程的转发口径一致
@@ -3184,6 +3220,8 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 await websocket.send_text(json.dumps({"error": error_msg}))
             except Exception:
                 logger.warning("客户端已断开，无法发送错误消息")
+            # 异常轮次也要落一行，否则会话/时长统计会漏
+            websocket.abort_turn()
             break
         # except Exception as e:
         #     await websocket.send_text(json.dumps({"error": str(e)}))
@@ -3206,7 +3244,9 @@ session_id - 会话id，可以为空，为空就新建session
 async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     # 1. 接受WebSocket连接
     await websocket.accept()
-    
+    # 计时代理：报告生成没有 answer 事件，只统计总时长（见 utils/turn_timer.py）
+    websocket = TurnTimedWebSocket(websocket)
+
     # 新对话，生成新的sessionid
     if (not session_id):
         session_id = uuid.uuid4()
@@ -3343,6 +3383,15 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
             query = payload.get("query")
             style = payload.get("style")
 
+            # Token 埋点：报告生成也是一轮提问，单独标记 request_id/user/session
+            set_turn(
+                request_id=uuid.uuid4().hex,
+                user_id=user_id,
+                session_id=str(session_id),
+                source="gen_doc",
+            )
+            websocket.begin_turn()
+
             if not instruction and not query:
                 await finish_with_error("缺少生成指令或报告数据")
                 continue
@@ -3457,18 +3506,21 @@ async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] =
                     return
 
             if not await safe_send_message(websocket, {"status": "done"}):
+                websocket.abort_turn()
                 return
 
             logging.info(f"doc done -- {user_id}-{session_id}")
 
         except WebSocketDisconnect:
             logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+            websocket.abort_turn()
             return
         except Exception as e:
             logging.error(f"报告生成异常: {e}", exc_info=True)
             try:
                 await finish_with_error(f"报告生成失败：{str(e)}")
             except Exception:
+                websocket.abort_turn()
                 return
 
 

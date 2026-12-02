@@ -33,11 +33,18 @@
 """
 from __future__ import annotations
 
+import logging
 import os
+from typing import Any
 
 from langchain_core.language_models import BaseLanguageModel
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
+
+from memory.token_estimator import content_text, estimate_usage
+from memory.token_usage_store import current_source, record_usage
+
+logger = logging.getLogger(__name__)
 
 # 全局采样参数（与具体模型无关）
 TEMPERATURE = 0  # 0=确定性输出
@@ -65,6 +72,326 @@ _TYPE_DEFAULTS = {
 def _env(name: str) -> str:
     """读环境变量并去掉首尾空白；空串视为未设置（compose 的 ${VAR:-} 会传空串）。"""
     return (os.getenv(name) or "").strip()
+
+
+def _stream_usage_enabled() -> bool:
+    """流式是否向服务端要 usage（stream_options.include_usage）。
+
+    默认开。某些老版本 OpenAI 兼容服务不认这个参数，可设
+    `LLM_STREAM_USAGE=0` 全局关闭；子类自己也会在遇到 400/422 时降级一次。
+    """
+    value = (os.getenv("LLM_STREAM_USAGE") or "1").strip().lower()
+    return value not in ("0", "false", "off", "no")
+
+
+def _normalize_usage(usage: Any) -> tuple[Any, Any, Any] | None:
+    """把 usage_metadata / OpenAI token_usage 归一成 (prompt, completion, total)。"""
+    if not usage:
+        return None
+    if isinstance(usage, dict):
+        prompt = usage.get("prompt_tokens")
+        completion = usage.get("completion_tokens")
+        total = usage.get("total_tokens")
+        if prompt is None:
+            prompt = usage.get("input_tokens")
+        if completion is None:
+            completion = usage.get("output_tokens")
+    else:
+        prompt = getattr(usage, "prompt_tokens", None)
+        completion = getattr(usage, "completion_tokens", None)
+        total = getattr(usage, "total_tokens", None)
+        if prompt is None:
+            prompt = getattr(usage, "input_tokens", None)
+        if completion is None:
+            completion = getattr(usage, "output_tokens", None)
+    if prompt is None and completion is None and total is None:
+        return None
+    return prompt, completion, total
+
+
+def _usage_from_metadata(metadata: Any) -> Any:
+    """从 response_metadata 取 usage；兼容 Ollama 的 *_eval_count 字段。"""
+    if not isinstance(metadata, dict):
+        return None
+    usage = metadata.get("token_usage")
+    if usage:
+        return usage
+    prompt = metadata.get("prompt_eval_count")
+    completion = metadata.get("eval_count")
+    if prompt is not None or completion is not None:
+        return {"prompt_tokens": prompt, "completion_tokens": completion}
+    return None
+
+
+class _UsageTrackingMixin:
+    """ChatOpenAI / ChatOllama 共用的采集逻辑。"""
+
+    def _model_name(self) -> str:
+        return getattr(self, "model_name", None) or getattr(self, "model", "") or ""
+
+    def _usage_source(self) -> str:
+        # /chat 默认 graph；kb 分支覆盖成 kb，/gen_doc 覆盖成 gen_doc
+        return current_source("graph")
+
+    def _record_token_usage(self, usage: Any) -> None:
+        counts = _normalize_usage(usage)
+        if counts is None:
+            return
+        prompt, completion, total = counts
+        record_usage(
+            model=self._model_name(),
+            prompt_tokens=prompt,
+            completion_tokens=completion,
+            total_tokens=total,
+            source=self._usage_source(),
+        )
+
+    def _estimate_token_usage(self, messages: Any, completion: Any) -> None:
+        """服务端没回 usage 时用 Qwen tokenizer 估算，标 estimated=1。"""
+        counts = estimate_usage(messages, completion, self._model_name())
+        if counts is None:
+            return
+        prompt_tokens, completion_tokens = counts
+        record_usage(
+            model=self._model_name(),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            source=self._usage_source(),
+            estimated=True,
+        )
+
+    @staticmethod
+    def _usage_from_result(result: Any) -> Any:
+        llm_output = getattr(result, "llm_output", None) or {}
+        usage = llm_output.get("token_usage")
+        if usage:
+            return usage
+        generations = getattr(result, "generations", None) or []
+        if not generations:
+            return None
+        generation = generations[0]
+        message = getattr(generation, "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        if usage:
+            return usage
+        metadata = getattr(message, "response_metadata", None)
+        if not metadata:
+            # langchain-ollama 的原始响应有时放在 generation_info 里
+            metadata = getattr(generation, "generation_info", None)
+        return _usage_from_metadata(metadata)
+
+    @staticmethod
+    def _usage_from_chunk(chunk: Any) -> Any:
+        usage = getattr(chunk, "usage_metadata", None)
+        if usage:
+            return usage
+        message = getattr(chunk, "message", None)
+        usage = getattr(message, "usage_metadata", None)
+        if usage:
+            return usage
+        metadata = getattr(chunk, "response_metadata", None)
+        if not metadata:
+            metadata = getattr(chunk, "generation_info", None)
+        if not metadata and message is not None:
+            metadata = getattr(message, "response_metadata", None)
+        return _usage_from_metadata(metadata)
+
+    @staticmethod
+    def _usage_chunk_text(chunk: Any) -> str:
+        content = getattr(chunk, "content", None)
+        if content is None:
+            message = getattr(chunk, "message", None)
+            content = getattr(message, "content", None)
+        return content_text(content)
+
+    @staticmethod
+    def _usage_result_text(result: Any) -> str:
+        generations = getattr(result, "generations", None) or []
+        if not generations:
+            return ""
+        message = getattr(generations[0], "message", None)
+        return content_text(getattr(message, "content", None))
+
+
+class UsageTrackingChatOpenAI(ChatOpenAI, _UsageTrackingMixin):
+    """在 ChatOpenAI 上加 Token 埋点。
+
+    覆盖四个内部方法，invoke / ainvoke / stream / astream 全部入口都能采到：
+
+    | 方法 | 对应调用 | usage 位置 |
+    |---|---|---|
+    | `_generate` | `invoke` | `ChatResult.llm_output["token_usage"]` |
+    | `_agenerate` | `ainvoke` | 同上 |
+    | `_stream` | `stream` | 最后一个 chunk 的 `usage_metadata` |
+    | `_astream` | `astream` | 同上 |
+
+    流式必须配合构造参数 `stream_usage=True`，否则服务端不会回传 usage。
+    服务端不支持 `stream_options`（400/422）且**尚未吐出任何 chunk** 时，
+    自动关闭 `stream_usage` 重试一次；已经吐出内容则不重试，避免重复输出。
+    仍拿不到 usage 时用 Qwen tokenizer 本地估算，落库标 `estimated=1`。
+
+    source 从 contextvar 取（`/chat`=graph、kb 分支=kb、`/gen_doc`=gen_doc）。
+    """
+
+    def _disable_stream_usage_on_error(self, exc: Exception) -> bool:
+        """服务端不认 stream_options 时降级；只降一次，且返回是否可重试。
+
+        只有错误信息确实指向 stream_options 才降级——否则模型名/参数错误
+        也会是 400，不能因为一次坏请求就把整个进程的流式 usage 永久关掉。
+        其余情况由 `LLM_STREAM_USAGE=0` 手动兜底。
+        """
+        if not self.stream_usage or getattr(exc, "status_code", None) not in (400, 422):
+            return False
+        text = str(exc).lower()
+        if "stream_options" not in text and "include_usage" not in text:
+            return False
+        self.stream_usage = False
+        logger.warning(
+            "[token] 模型服务不支持 stream_options，已关闭流式 usage 并重试: %s", exc
+        )
+        return True
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        result = super()._generate(*args, **kwargs)
+        usage = self._usage_from_result(result)
+        if usage is not None:
+            self._record_token_usage(usage)
+        else:
+            messages = args[0] if args else kwargs.get("messages")
+            self._estimate_token_usage(messages, self._usage_result_text(result))
+        return result
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        result = await super()._agenerate(*args, **kwargs)
+        usage = self._usage_from_result(result)
+        if usage is not None:
+            self._record_token_usage(usage)
+        else:
+            messages = args[0] if args else kwargs.get("messages")
+            self._estimate_token_usage(messages, self._usage_result_text(result))
+        return result
+
+    def _stream(self, *args: Any, **kwargs: Any):
+        usage: Any = None
+        parts: list[str] = []
+        yielded = False
+        try:
+            try:
+                for chunk in super()._stream(*args, **kwargs):
+                    yielded = True
+                    found = self._usage_from_chunk(chunk)
+                    if found is not None:
+                        usage = found
+                    parts.append(self._usage_chunk_text(chunk))
+                    yield chunk
+            except Exception as exc:
+                if yielded or not self._disable_stream_usage_on_error(exc):
+                    raise
+                for chunk in super()._stream(*args, **kwargs):
+                    found = self._usage_from_chunk(chunk)
+                    if found is not None:
+                        usage = found
+                    parts.append(self._usage_chunk_text(chunk))
+                    yield chunk
+        finally:
+            if usage is not None:
+                self._record_token_usage(usage)
+            else:
+                messages = args[0] if args else kwargs.get("messages")
+                self._estimate_token_usage(messages, "".join(parts))
+
+    async def _astream(self, *args: Any, **kwargs: Any):
+        usage: Any = None
+        parts: list[str] = []
+        yielded = False
+        try:
+            try:
+                async for chunk in super()._astream(*args, **kwargs):
+                    yielded = True
+                    found = self._usage_from_chunk(chunk)
+                    if found is not None:
+                        usage = found
+                    parts.append(self._usage_chunk_text(chunk))
+                    yield chunk
+            except Exception as exc:
+                if yielded or not self._disable_stream_usage_on_error(exc):
+                    raise
+                async for chunk in super()._astream(*args, **kwargs):
+                    found = self._usage_from_chunk(chunk)
+                    if found is not None:
+                        usage = found
+                    parts.append(self._usage_chunk_text(chunk))
+                    yield chunk
+        finally:
+            if usage is not None:
+                self._record_token_usage(usage)
+            else:
+                messages = args[0] if args else kwargs.get("messages")
+                self._estimate_token_usage(messages, "".join(parts))
+
+
+class UsageTrackingChatOllama(ChatOllama, _UsageTrackingMixin):
+    """ChatOllama 的 Token 埋点。
+
+    Ollama 不回标准 usage，返回的是 `prompt_eval_count` / `eval_count`，
+    LangChain 通常已归一化成 `usage_metadata`；取不到时回退到
+    `response_metadata` 里的原始字段。Ollama 没有 stream_options 开关，
+    所以流式不需要降级重试。
+    """
+
+    def _generate(self, *args: Any, **kwargs: Any) -> Any:
+        result = super()._generate(*args, **kwargs)
+        usage = self._usage_from_result(result)
+        if usage is not None:
+            self._record_token_usage(usage)
+        else:
+            messages = args[0] if args else kwargs.get("messages")
+            self._estimate_token_usage(messages, self._usage_result_text(result))
+        return result
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        result = await super()._agenerate(*args, **kwargs)
+        usage = self._usage_from_result(result)
+        if usage is not None:
+            self._record_token_usage(usage)
+        else:
+            messages = args[0] if args else kwargs.get("messages")
+            self._estimate_token_usage(messages, self._usage_result_text(result))
+        return result
+
+    def _stream(self, *args: Any, **kwargs: Any):
+        usage: Any = None
+        parts: list[str] = []
+        try:
+            for chunk in super()._stream(*args, **kwargs):
+                found = self._usage_from_chunk(chunk)
+                if found is not None:
+                    usage = found
+                parts.append(self._usage_chunk_text(chunk))
+                yield chunk
+        finally:
+            if usage is not None:
+                self._record_token_usage(usage)
+            else:
+                messages = args[0] if args else kwargs.get("messages")
+                self._estimate_token_usage(messages, "".join(parts))
+
+    async def _astream(self, *args: Any, **kwargs: Any):
+        usage: Any = None
+        parts: list[str] = []
+        try:
+            async for chunk in super()._astream(*args, **kwargs):
+                found = self._usage_from_chunk(chunk)
+                if found is not None:
+                    usage = found
+                parts.append(self._usage_chunk_text(chunk))
+                yield chunk
+        finally:
+            if usage is not None:
+                self._record_token_usage(usage)
+            else:
+                messages = args[0] if args else kwargs.get("messages")
+                self._estimate_token_usage(messages, "".join(parts))
 
 
 def build_model_config() -> dict:
@@ -168,9 +495,13 @@ class CustomLLMFactory():
             if thinking:
                 # DeepSeek 关闭/开启思考：{"thinking": {"type": "disabled"}}
                 kwargs["extra_body"] = {"thinking": {"type": thinking}}
-            return ChatOpenAI(**kwargs)
+            # 流式也要 usage：不带这个参数，OpenAI 兼容服务默认不在流式里回传用量。
+            # LLM_STREAM_USAGE=0 可关闭；子类遇到 400/422 也会自动降级一次。
+            kwargs["stream_usage"] = _stream_usage_enabled()
+            # 用带 Token 埋点的子类，覆盖 invoke/ainvoke/stream/astream 四个入口
+            return UsageTrackingChatOpenAI(**kwargs)
 
-        return ChatOllama(
+        return UsageTrackingChatOllama(
             base_url=model_config["model_url"],  # Ollama 服务地址
             model=model_config["model_name"],    # 本地模型名
             temperature=TEMPERATURE,
