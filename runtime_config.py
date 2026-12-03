@@ -457,13 +457,25 @@ def set_many(patch: dict[str, str]) -> list[str]:
     if not normalized:
         raise ConfigError("", "没有实际改动的配置项")
 
+    # 记下改动前的值，写完之后逐项打日志——出问题时能直接看出是哪一项从什么变成了什么
+    before = {name: get(name) for name in normalized}
+
     # 全部写库成功后才继续；中途抛异常时前面已写的项留在库里，
     # 但 reload() 没跑，内存仍是旧值 —— 下一次 reload 会拿到真实状态。
     for name, value in normalized.items():
         store.upsert(name, value)
 
     reload()
-    logger.info("[runtime-config] 已保存 %d 项: %s", len(normalized), ", ".join(normalized))
+
+    for name in normalized:
+        logger.info(
+            "[runtime-config] 配置变更 %s: %s -> %s",
+            name, _log_value(name, before[name]), _log_value(name, normalized[name]),
+        )
+    logger.info(
+        "[runtime-config] 本次共写入 %d 项: %s",
+        len(normalized), ", ".join(normalized),
+    )
     return list(normalized)
 
 
@@ -471,9 +483,13 @@ def clear(name: str) -> None:
     """删掉一项的覆盖值，回落到 .env / 代码默认。"""
     if name not in _SPEC_BY_NAME:
         raise ConfigError(name, "不是可配置项")
+    before = get(name)
     store.remove(name)
     reload()
-    logger.info("[runtime-config] 已清除覆盖: %s", name)
+    logger.info(
+        "[runtime-config] 清除覆盖 %s（原覆盖值 %s，回落 .env / 代码默认）",
+        name, _log_value(name, before),
+    )
 
 
 # ==================================================================
@@ -538,6 +554,18 @@ def _apply_to_environ() -> None:
 # ==================================================================
 # 对外快照（给接口用）
 # ==================================================================
+
+def _log_value(name: str, value: str) -> str:
+    """日志里怎么显示一个值。
+
+    密钥只说"已配置 / 未配置"，别把明文写进 app.log；空串写成 ∅，
+    否则行尾看起来像被截断了。
+    """
+    spec = _SPEC_BY_NAME.get(name)
+    if spec is not None and spec.kind == "secret":
+        return "已配置" if value else "未配置"
+    return "∅" if value == "" else value
+
 
 def _mask(value: str) -> str:
     """密钥只回"已配置 / 未配置"，绝不回原文。"""

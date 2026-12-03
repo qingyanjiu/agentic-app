@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from admin_api.auth import require_admin_token
 import runtime_config
@@ -48,8 +48,13 @@ def read_config() -> dict[str, Any]:
     })
 
 
+def _client_of(request: Request) -> str:
+    """调用方地址，写进日志方便追"谁改的"。"""
+    return request.client.host if request.client else "unknown"
+
+
 @router.put("/config")
-def update_config(payload: dict[str, Any]) -> dict[str, Any]:
+def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """批量保存。
 
     请求体两种写法都接受：
@@ -61,8 +66,8 @@ def update_config(payload: dict[str, Any]) -> dict[str, Any]:
     """
     items = payload.get("items") if isinstance(payload.get("items"), dict) else payload
     if not isinstance(items, dict) or not items:
+        logger.warning("[config-api] %s 提交了空配置", _client_of(request))
         raise HTTPException(status_code=400, detail="请求体里没有配置项")
-
     try:
         saved = runtime_config.set_many({str(k): v for k, v in items.items()})
     except runtime_config.ConfigError as exc:
@@ -82,8 +87,8 @@ def update_config(payload: dict[str, Any]) -> dict[str, Any]:
     ]
 
     logger.info(
-        "[config-api] 保存 %d 项，重建 %s，需要新会话生效 %s",
-        len(saved), reloaded or "无", new_session or "无",
+        "[config-api] %s 保存 %d 项，重建 %s，需要新会话生效 %s",
+        _client_of(request), len(saved), reloaded or "无", new_session or "无",
     )
     return _ok({
         "saved": saved,
@@ -94,7 +99,7 @@ def update_config(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @router.delete("/config/{key}")
-def reset_config(key: str) -> dict[str, Any]:
+def reset_config(key: str, request: Request) -> dict[str, Any]:
     """清除某一项的覆盖值，回落到 .env / 代码默认。"""
     try:
         runtime_config.clear(key)
@@ -107,5 +112,8 @@ def reset_config(key: str) -> dict[str, Any]:
     targets = runtime_config.reload_targets([key])
     reloaded = runtime_config.run_reload_hooks(targets)
 
-    logger.info("[config-api] 清除覆盖 %s，重建 %s", key, reloaded or "无")
+    logger.info(
+        "[config-api] %s 清除覆盖 %s，重建 %s",
+        _client_of(request), key, reloaded or "无",
+    )
     return _ok({"cleared": key, "reloaded": reloaded})

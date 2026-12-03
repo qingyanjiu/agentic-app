@@ -4,7 +4,7 @@
 不测 HTTP 层（`admin_api/config.py`），只测这一层的语义。
 """
 from __future__ import annotations
-
+import logging
 import os
 
 import pytest
@@ -423,3 +423,53 @@ def test_llm_items_still_need_new_session():
     for spec in rc.SPECS:
         if spec.name.startswith("LLM_"):
             assert spec.effect == rc.NEW_SESSION, spec.name
+
+
+# ============================================================
+# 变更日志（出事时要能直接看出哪一项从什么变成了什么）
+# ============================================================
+
+def test_save_logs_each_changed_item(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_TOP_K": "8", "LOOP_TOOL_TIMEOUT": "45"})
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("KB_TOP_K" in m and "->" in m for m in messages)
+    assert any("LOOP_TOOL_TIMEOUT" in m and "->" in m for m in messages)
+
+
+def test_save_log_shows_old_and_new_value(cfg, caplog):
+    rc.set_many({"KB_TOP_K": "8"})
+
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_TOP_K": "12"})
+
+    line = next(r.getMessage() for r in caplog.records if "配置变更 KB_TOP_K" in r.getMessage())
+    assert "8" in line and "12" in line
+
+
+def test_save_log_never_writes_secret_plaintext(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"LLM_API_KEY": "sk-super-secret-value"})
+
+    joined = "\n".join(r.getMessage() for r in caplog.records)
+    assert "sk-super-secret-value" not in joined
+    assert "已配置" in joined
+
+
+def test_save_log_marks_empty_as_cleared(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_DATASET_IDS": ""})
+
+    joined = "\n".join(r.getMessage() for r in caplog.records)
+    assert "∅" in joined
+
+
+def test_clear_logs_previous_value(cfg, caplog):
+    rc.set_many({"KB_TOP_K": "8"})
+
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.clear("KB_TOP_K")
+
+    line = next(r.getMessage() for r in caplog.records if "清除覆盖" in r.getMessage())
+    assert "KB_TOP_K" in line and "8" in line
