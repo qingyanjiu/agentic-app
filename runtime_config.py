@@ -122,8 +122,8 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "KB_SCORE_THRESHOLD", "相似度阈值", "知识库检索", "float",
         desc="低于该值的片段不进入上下文",
-        default="", min=0, max=1, step=0.05,
-        note="留空 = 不传该参数（不是 0）；填 0 会放行全部片段",
+        default="0.5", min=0, max=1, step=0.05,
+        note="清空该项 = 不传该参数（不是 0）；填 0 会放行全部片段",
     ),
     Spec(
         "KB_VECTOR_WEIGHT", "语义权重", "知识库检索", "float",
@@ -171,13 +171,15 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "LLM_BASE_URL", "服务地址", "模型", "text",
         desc="OpenAI 兼容接口的 base URL",
-        note="留空 = 使用该类型的默认地址",
+        default="https://api.deepseek.com/v1",
+        note="留空 = 使用该类型的默认地址（ollama 是 http://localhost:11434）",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
         "LLM_MODEL", "模型名", "模型", "text",
         desc="具体模型名",
-        note="留空 = 使用该类型的默认模型",
+        default="deepseek-flash",
+        note="留空 = 使用该类型的默认模型（ollama 是 qwen3:8b）",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
@@ -187,16 +189,16 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "LLM_THINKING", "思考模式", "模型", "enum",
-        desc="DeepSeek 的思考开关",
-        default="disabled", options=("", "enabled", "disabled"),
-        note="选「空」= 不传该字段，但 DeepSeek 不传时默认是开思考",
+        desc="DeepSeek 的思考开关；关闭时「思考强度」不生效",
+        default="disabled", options=("enabled", "disabled"),
+        note="启用后才能设置「思考强度」",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
         "LLM_REASONING_EFFORT", "思考强度", "模型", "enum",
-        desc="思考链的投入程度",
-        default="low", options=("", "low", "high", "max"),
-        note="选「空」= 不传该字段；medium 会被服务端映射成 high",
+        desc="思考链的投入程度，仅在「思考模式」启用时生效",
+        default="low", options=("low", "high", "max"),
+        note="medium 会被服务端映射成 high",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
@@ -584,6 +586,18 @@ def visible_specs() -> tuple[Spec, ...]:
     return tuple(spec for spec in SPECS if not spec.hidden)
 
 
+def _shown_value(spec: Spec, current: str) -> str:
+    """快照里给页面看的当前值。
+
+    枚举项没配置时回落到出厂默认，页面上始终有选中项——否则 RadioGroup 一个
+    都不亮，看着像坏了。这只是展示值：`overridden` 仍是 False，用户不动就
+    不会提交，也不会凭空写一条覆盖进库。
+    """
+    if spec.kind == "enum" and not current and spec.default:
+        return spec.default
+    return current
+
+
 def snapshot() -> list[dict[str, Any]]:
     """返回页面渲染所需的全部分组元数据 + 当前值。
 
@@ -608,7 +622,7 @@ def snapshot() -> list[dict[str, Any]]:
             "effect": spec.effect,
             "defaultValue": spec.default,
             # 密钥给打码后的状态，前端据此显示「已配置 / 未配置」
-            "value": _mask(current) if spec.kind == "secret" else current,
+            "value": _mask(current) if spec.kind == "secret" else _shown_value(spec, current),
             "masked": spec.kind == "secret",
             # 是否被运行时覆盖（页面上标「已改」）
             "overridden": overridden,

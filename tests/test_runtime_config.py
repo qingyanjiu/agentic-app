@@ -473,3 +473,31 @@ def test_clear_logs_previous_value(cfg, caplog):
 
     line = next(r.getMessage() for r in caplog.records if "清除覆盖" in r.getMessage())
     assert "KB_TOP_K" in line and "8" in line
+
+
+# ============================================================
+# 选项与默认值
+# ============================================================
+
+def test_thinking_has_only_two_options():
+    """思考模式只有开 / 关，不该再让用户选"空"。"""
+    assert rc._SPEC_BY_NAME["LLM_THINKING"].options == ("enabled", "disabled")
+
+
+def test_reasoning_effort_has_no_empty_option():
+    assert rc._SPEC_BY_NAME["LLM_REASONING_EFFORT"].options == ("low", "high", "max")
+
+
+def test_numeric_items_all_have_default():
+    """数字类都必须给出厂默认值，页面上不能空着。"""
+    for spec in rc.SPECS:
+        if spec.kind in ("int", "float"):
+            assert spec.default != "", spec.name
+
+
+def test_enum_value_falls_back_to_default_in_snapshot(cfg):
+    """枚举项没配置时页面显示默认值，但不算"已覆盖"。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_THINKING"]["value"] == "disabled"
+    assert items["LLM_THINKING"]["overridden"] is False
+    assert items["LLM_REASONING_EFFORT"]["value"] == "low"
