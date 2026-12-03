@@ -82,6 +82,10 @@ class Spec:
     # 页面上的额外提醒（例如「留空 = 关闭该通道」）
     note: str = ""
 
+    # 不在页面上展示，但仍留在白名单里（可通过环境变量 / 接口修改）。
+    # 用于"后台先留着、页面先不放"的参数，避免为了隐藏几项就删注册表。
+    hidden: bool = False
+
 
 # ==================================================================
 # 注册表：允许页面修改的全部配置项
@@ -135,14 +139,17 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "KB_RERANK_ENABLE", "重排开关", "知识库检索", "bool",
         desc="对召回结果再走一次重排模型", default="1",
+        hidden=True,
     ),
     Spec(
         "KB_RERANK_PROVIDER", "重排厂商", "知识库检索", "text",
         default="tong_yi",
+        hidden=True,
     ),
     Spec(
         "KB_RERANK_MODEL", "重排模型", "知识库检索", "text",
         default="gte-rerank",
+        hidden=True,
     ),
     Spec(
         "KB_TIMEOUT", "检索超时", "知识库检索", "float",
@@ -537,13 +544,25 @@ def _mask(value: str) -> str:
     return "已配置" if value else "未配置"
 
 
+def visible_specs() -> tuple[Spec, ...]:
+    """页面上展示的配置项。
+
+    `hidden=True` 的项不出现在接口返回里，但仍然：
+    - 留在白名单内，`PUT /admin/api/config` 依然能改，校验依然生效；
+    - 照常回写 `os.environ`，业务代码照常读取。
+
+    这样"后台先留着、页面先不放"只是展示层的事，不用把注册表删一条。
+    """
+    return tuple(spec for spec in SPECS if not spec.hidden)
+
+
 def snapshot() -> list[dict[str, Any]]:
     """返回页面渲染所需的全部分组元数据 + 当前值。
 
     密钥类只回是否已配置；其余回当前生效值。
     """
     items: list[dict[str, Any]] = []
-    for spec in SPECS:
+    for spec in visible_specs():
         current = get(spec.name)
         overridden = is_overridden(spec.name)
         items.append({

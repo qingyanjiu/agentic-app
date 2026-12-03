@@ -327,8 +327,29 @@ def test_groups_follow_fixed_order(cfg):
 
 def test_groups_partition_all_items(cfg):
     total = sum(len(group["items"]) for group in rc.groups())
-    assert total == len(rc.SPECS)
+    assert total == len(rc.visible_specs())
 
+
+
+def test_hidden_items_are_not_in_snapshot(cfg):
+    """KB_RERANK_* 后台保留、页面不放：不出现在接口返回里。"""
+    keys = {item["key"] for item in rc.snapshot()}
+    assert "KB_RERANK_ENABLE" not in keys
+    assert "KB_RERANK_PROVIDER" not in keys
+    assert "KB_RERANK_MODEL" not in keys
+    assert "KB_TOP_K" in keys
+
+
+def test_hidden_items_stay_configurable(cfg):
+    """隐藏只是展示层的事：白名单和校验都还在，接口依然改得动。"""
+    rc.set_many({"KB_RERANK_ENABLE": "0"})
+    assert rc.get("KB_RERANK_ENABLE") == "0"
+    assert rc.is_overridden("KB_RERANK_ENABLE") is True
+
+
+def test_hidden_items_keep_validation(cfg):
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_RERANK_ENABLE", "maybe")
 
 # ============================================================
 # 重建钩子

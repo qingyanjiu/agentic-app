@@ -44,7 +44,7 @@ def read_config() -> dict[str, Any]:
     """
     return _ok({
         "groups": runtime_config.groups(),
-        "count": len(runtime_config.SPECS),
+        "count": len(runtime_config.visible_specs()),
     })
 
 
