@@ -20,15 +20,16 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from admin_api.auth import require_admin_token
+from admin_api.auth import require_config_access, require_config_write
 import runtime_config
 
 logger = logging.getLogger(__name__)
 
+# 读和写的门槛不同（读要 CONFIG_TOKEN，写还要求它必须已配置），
+# 所以依赖挂在单条路由上，不放在 router 级。
 router = APIRouter(
     prefix="/admin/api",
     tags=["admin"],
-    dependencies=[Depends(require_admin_token)],
 )
 
 
@@ -36,7 +37,7 @@ def _ok(data: Any, msg: str = "ok") -> dict[str, Any]:
     return {"code": 0, "data": data, "msg": msg}
 
 
-@router.get("/config")
+@router.get("/config", dependencies=[Depends(require_config_access)])
 def read_config() -> dict[str, Any]:
     """返回分组后的全部配置项。
 
@@ -53,7 +54,7 @@ def _client_of(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-@router.put("/config")
+@router.put("/config", dependencies=[Depends(require_config_write)])
 def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     """批量保存。
 
@@ -98,7 +99,7 @@ def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     })
 
 
-@router.delete("/config/{key}")
+@router.delete("/config/{key}", dependencies=[Depends(require_config_write)])
 def reset_config(key: str, request: Request) -> dict[str, Any]:
     """清除某一项的覆盖值，回落到 .env / 代码默认。"""
     try:

@@ -20,7 +20,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 
-from admin_api.auth import require_admin_token
+from admin_api.auth import require_screen_access
 from admin_api.ranges import RANGE_SQL
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 router = APIRouter(
     prefix="/admin/api",
     tags=["admin"],
-    dependencies=[Depends(require_admin_token)],
+    dependencies=[Depends(require_screen_access)],
 )
 
 def _connect() -> sqlite3.Connection:
