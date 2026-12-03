@@ -247,9 +247,46 @@ BASE_URL = "http://127.0.0.1:8001"
 # 语音识别（ASR）/ 文本纠错已下线：前端（tf_park_ue）与 web 调试页都不再
 # 调用 /asr，asr 里的 get_recognizer / get_corrector 工厂函数也已注释停用。
 # 这里不再初始化，否则启动时必然抛 NameError，日志里天天一条假故障 ERROR。
-# 全局模型：配置全部来自环境变量，见 models/llm.py 模块注释
+# 运行时配置中心：页面改过的值存在库里，必须在模型 / 管线构造之前加载并
+# 回写 os.environ。放晚了的话，启动时读到的还是 .env，页面上的改动等于失效。
+import runtime_config as _runtime_config  # noqa: E402
+
+_runtime_config.reload()
+
+# 全局模型：配置来自环境变量（其中一部分会被运行时配置覆盖），见 models/llm.py
 llm_factory = CustomLLMFactory()
 llm = llm_factory.llm
+
+
+def _rebuild_llm() -> None:
+    """配置中心保存了 LLM_* 之后重建模型单例与 loop 管线。
+
+    `llm` 是模块级全局，`agent_ws` 每次连接都从全局名取值，所以换掉这里的
+    引用就能让**新会话**用上新模型；已建立的连接各自持有旧的 pipeline，
+    不受影响，也不该被强行中断。
+    """
+    global llm_factory, llm
+    llm_factory = CustomLLMFactory()
+    llm = llm_factory.llm
+    try:
+        from agent.loop import ws_bridge
+
+        ws_bridge.reset_pipeline()
+    except Exception as exc:  # 没有 loop 管线时不该影响模型切换本身
+        logger.warning("[startup] 重建 loop 管线失败: %s", exc)
+    logger.info("[startup] 模型已按运行时配置重建: %s", llm_factory.config["model_name"])
+
+
+def _rebuild_rollout() -> None:
+    """配置中心保存了运行模式 / 灰度之后重建分流单例。"""
+    from agent.loop.rollout import reset_rollout
+
+    reset_rollout()
+    logger.info("[startup] 灰度分流已按运行时配置重建")
+
+
+_runtime_config.register_reload_hook("llm", _rebuild_llm)
+_runtime_config.register_reload_hook("rollout", _rebuild_rollout)
 # 打一行日志，避免"改了 .env 却不知道实际用了哪个模型"
 logger.info(
     "[startup] 模型 %s / %s @ %s",

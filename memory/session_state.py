@@ -42,14 +42,21 @@ class IntentState:
 # 负责按 user_id + session_id 保存和读取多轮对话状态
 # ============================================================
 class SessionStateManager:
-    def __init__(self, timeout: float = 300.0):
+    def __init__(self, timeout: float | None = None):
         """
         初始化状态管理器
-        :param timeout: 状态过期时间，单位秒，默认 300 秒（5 分钟）
+        :param timeout: 状态过期秒数；传 None 表示每次现读配置
         """
         # key 为 user_id:session_id，value 为 IntentState
         self.states: Dict[str, IntentState] = {}
-        self.timeout = timeout
+        self._timeout_override = timeout
+
+    @property
+    def timeout(self) -> float:
+        """状态过期秒数。没显式指定时每次现读配置，改完不用重启。"""
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return float(os.getenv("SESSION_TTL_SECONDS") or 1800)
     
     def _key(self, user_id: str, session_id: str) -> str:
         """
@@ -102,8 +109,6 @@ class SessionStateManager:
 
 
 # 全局单例，供整个项目使用。
-# 空闲有效期与 loop 会话共用 SESSION_TTL_SECONDS，默认 30 分钟——
-# 追问态要跨几分钟（用户去确认设备名再回来），5 分钟太短。
-session_state = SessionStateManager(
-    timeout=float(os.getenv("SESSION_TTL_SECONDS") or 1800)
-)
+# 空闲有效期不在这里固定：SessionStateManager.timeout 每次现读
+# SESSION_TTL_SECONDS（默认 30 分钟），配置中心改完立即生效。
+session_state = SessionStateManager()

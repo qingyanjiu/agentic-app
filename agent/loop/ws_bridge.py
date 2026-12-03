@@ -34,7 +34,11 @@ _touched: dict[str, float] = {}
 
 # 空闲多久回收（秒）。默认 30 分钟：追问/指代（「第三个」「这个」）常常要跨几分钟，
 # 5 分钟太短，用户回来就失忆了。与场景追问态共用 SESSION_TTL_SECONDS。
-SESSION_TTL = float(os.getenv("SESSION_TTL_SECONDS") or 1800)
+
+def _session_ttl() -> float:
+    """会话空闲回收秒数。每次现读配置，改了不用重启。"""
+    return float(os.getenv("SESSION_TTL_SECONDS") or 1800)
+
 
 _pipeline: ChatPipeline | None = None
 
@@ -72,7 +76,7 @@ async def _send(websocket: Any, payload: dict) -> bool:
 def get_session(user_id: str, session_id: str) -> Session:
     """按 user:session 取会话，顺手做一次空闲回收。"""
     now = time.time()
-    expired = [k for k, ts in _touched.items() if now - ts > SESSION_TTL]
+    expired = [k for k, ts in _touched.items() if now - ts > _session_ttl()]
     for key in expired:
         _sessions.pop(key, None)
         _touched.pop(key, None)

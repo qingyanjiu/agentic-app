@@ -41,14 +41,18 @@ from langchain_core.language_models import BaseLanguageModel
 from langchain_ollama import ChatOllama
 from langchain_openai import ChatOpenAI
 
+import runtime_config
+
 from memory.token_estimator import content_text, estimate_usage
 from memory.token_usage_store import current_source, record_usage
 
 logger = logging.getLogger(__name__)
 
 # 全局采样参数（与具体模型无关）
-TEMPERATURE = 0  # 0=确定性输出
-MAX_TOKENS = 8192
+# 采样参数的出厂默认值。真正取值走 resolve_temperature / resolve_max_tokens：
+#   运行时配置中心 > 环境变量 > 这里的默认
+DEFAULT_TEMPERATURE = 0.0  # 0 = 尽量确定性输出
+DEFAULT_MAX_TOKENS = 8192
 
 # 关闭思考级别时允许的写法（不传 reasoning_effort，走模型默认）
 _NO_EFFORT_VALUES = {"", "off", "none", "disable", "disabled", "false"}
@@ -67,6 +71,16 @@ _TYPE_DEFAULTS = {
         "model_name": "qwen3:8b",
     },
 }
+
+
+def resolve_temperature() -> float:
+    """采样温度：运行时配置 > 环境变量 > `DEFAULT_TEMPERATURE`。"""
+    return runtime_config.get_float("LLM_TEMPERATURE", DEFAULT_TEMPERATURE)
+
+
+def resolve_max_tokens() -> int:
+    """单次回复最大 token：运行时配置 > 环境变量 > `DEFAULT_MAX_TOKENS`。"""
+    return runtime_config.get_int("LLM_MAX_TOKENS", DEFAULT_MAX_TOKENS)
 
 
 def _env(name: str) -> str:
@@ -484,8 +498,8 @@ class CustomLLMFactory():
                 "base_url": model_config["model_url"],  # 自定义 API 地址（非 OpenAI 官方）
                 "model": model_config["model_name"],    # 具体模型名
                 "api_key": model_config["api_key"],     # API 密钥
-                "temperature": TEMPERATURE,             # 温度参数
-                "max_tokens": MAX_TOKENS,               # 最大 token 数
+                "temperature": resolve_temperature(),   # 温度参数
+                "max_tokens": resolve_max_tokens(),     # 最大 token 数
             }
             effort = resolve_reasoning_effort(model_config)
             if effort:
@@ -504,6 +518,6 @@ class CustomLLMFactory():
         return UsageTrackingChatOllama(
             base_url=model_config["model_url"],  # Ollama 服务地址
             model=model_config["model_name"],    # 本地模型名
-            temperature=TEMPERATURE,
+            temperature=resolve_temperature(),
             reasoning=False,  # Ollama 专属参数：禁用推理模式（与改造前保持一致）
         )

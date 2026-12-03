@@ -38,13 +38,21 @@ class Executor:
         after_tool: AfterTool | None = None,
     ) -> None:
         self.registry = registry
-        self.timeout = (
-            env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
-            if timeout is None
-            else timeout
-        )
+        # 显式传入优先；没传时由下面的 property 每次现读配置
+        self._timeout_override = timeout
         self.before_tool = before_tool
         self.after_tool = after_tool
+
+    @property
+    def timeout(self) -> float:
+        """单轮工具调用的超时。
+
+        `Executor` 跟着 `ChatPipeline` 一起被缓存（见 `ws_bridge.get_pipeline`），
+        所以不能在 `__init__` 里把值存死，否则配置中心改了不生效。
+        """
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
 
     async def execute(self, tool: str, args: dict | None = None) -> ToolOutcome:
         spec = self.registry.get(tool)

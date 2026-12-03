@@ -15,7 +15,11 @@ import os
 import time
 from typing import Any
 
-TTL_SECONDS = float(os.getenv("SESSION_TTL_SECONDS") or 1800)
+
+def _ttl_seconds() -> float:
+    """追问态缓存秒数。每次现读配置，改了不用重启。"""
+    return float(os.getenv("SESSION_TTL_SECONDS") or 1800)
+
 
 _RECENT: dict[str, tuple[float, dict]] = {}
 
@@ -38,7 +42,7 @@ def get_recent_entities(user_id: str, session_id: Any) -> dict | None:
     if cached is None:
         return None
     touched, data = cached
-    if time.time() - touched > TTL_SECONDS:
+    if time.time() - touched > _ttl_seconds():
         _RECENT.pop(key, None)
         return None
     return data

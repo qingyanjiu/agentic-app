@@ -51,7 +51,7 @@ def _resolve(box, query, candidates=None):
 
 
 def _fresh(monkeypatch):
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
 

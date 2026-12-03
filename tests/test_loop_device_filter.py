@@ -136,7 +136,7 @@ def _list_tool(box):
 def test_device_list_caches_and_slims_rows(monkeypatch):
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
     box = _FakeToolbox([_camera("5F客梯厅", "jk_zl_5f_0006")])
@@ -157,7 +157,7 @@ def test_device_list_caches_and_slims_rows(monkeypatch):
 def test_device_list_refetches_once_then_says_not_found(monkeypatch):
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
     box = _FakeToolbox([_camera("别处的摄像头", "jk_zl_5f_0001")])
@@ -190,7 +190,7 @@ def test_direction_word_loosens_to_candidates(monkeypatch):
             "spaceName": "园区/科研办公楼/7F", "status": "1", "syncSource": "3",
         }
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
     box = _FakeToolbox([
@@ -270,7 +270,7 @@ def test_gate_list_query_returns_both_devices(monkeypatch):
             "spaceName": "园区/南门", "status": "1", "syncSource": "1",
         }
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
     box = _FakeToolbox([
@@ -297,7 +297,7 @@ def test_place_word_filters_by_space_name(monkeypatch):
         return {"id": f"id-{code}", "name": name, "rawName": name, "code": code,
                 "spaceName": space, "status": "1", "syncSource": "0"}
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
 
     box = _FakeToolbox([
@@ -384,7 +384,7 @@ def test_place_alias_resolves_to_south_gate(monkeypatch):
     """「大门口」「出入口」在台账里不存在，回落成「南门」去查。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     tool, _ = _gate_tool(_gate_rows())
 
     for query in ["大门口有哪些门禁", "出入口有哪些门禁", "南门有哪些门禁"]:
@@ -399,7 +399,7 @@ def test_place_alias_does_not_leak_into_other_types(monkeypatch):
     """同一个地点词换成道闸，只应命中 2 台道闸（syncSource 由服务端筛）。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_gate_rows())
 
@@ -435,7 +435,7 @@ def test_broad_query_does_not_list_details(monkeypatch):
     """「园区有哪些监控」= 268 台：别逐条列（一帧 12KB，弱网容易断）。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_many_monitors(120))
 
@@ -451,7 +451,7 @@ def test_narrow_query_still_lists_details(monkeypatch):
     """有楼层就照常列，不受 BROAD_RESULT_LIMIT 影响。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_many_monitors(120))
 
@@ -477,7 +477,7 @@ def test_list_items_are_capped(monkeypatch):
     """list 事件最多 30 项，超了给 note，别把前端撑爆。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_many_monitors(100))
 
@@ -521,7 +521,7 @@ def test_off_ledger_type_says_there_is_no_such_category(monkeypatch):
     """「消防设备有哪些」：台账没有消防这一类，要说清楚并给出可执行下一步。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_mixed_rows())
 
@@ -541,7 +541,7 @@ def test_off_ledger_type_is_skipped_when_real_type_is_named(monkeypatch):
     """「南门消防通道的门禁」说了门禁：那里的「消防」只是名称，正常过滤。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_mixed_rows())
 
@@ -556,7 +556,7 @@ def test_broad_summary_does_not_label_mixed_types_as_gate(monkeypatch):
     """不传类型查全量时，579 台混着门禁/监控/电表，不能说成「579 台门禁设备」。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     # 造 120 条（超过 BROAD_RESULT_LIMIT），第一行是门禁
     rows = []
@@ -635,7 +635,7 @@ def test_restaurant_query_hits_restaurant_points(monkeypatch):
     """「列出餐厅监控设备」：要按台账里的「餐厅」匹配，不能只返回「食堂门口」1 台。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_canteen_rows())
 
@@ -654,7 +654,7 @@ def test_canteen_query_still_hits_canteen_points(monkeypatch):
     """说「食堂」就按「食堂」匹配，别反向拐到餐厅去。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     tool, _ = _gate_tool(_canteen_rows())
 
@@ -668,7 +668,7 @@ def test_area_alias_falls_back_when_first_word_misses(monkeypatch):
     """台账里只写「食堂」时，问「餐厅」要回退到「食堂」，别报"没找到"。"""
     import agent.loop.domains.device_query as dq
 
-    monkeypatch.setattr(dq, "_CACHE_TTL", 300.0)
+    monkeypatch.setattr(dq, "_cache_ttl", lambda: 300.0)
     clear_device_cache()
     only_canteen = [row for row in _canteen_rows() if "餐厅" not in row["name"]]
     tool, _ = _gate_tool(only_canteen)

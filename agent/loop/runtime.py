@@ -98,20 +98,32 @@ class McpToolbox:
         connect_timeout: float | None = None,
     ) -> None:
         self.yaml_path = yaml_path
-        self.timeout = (
-            env_positive_float("MCP_CALL_TIMEOUT", DEFAULT_CALL_TIMEOUT)
-            if timeout is None
-            else timeout
-        )
-        self.connect_timeout = (
-            env_positive_float("MCP_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
-            if connect_timeout is None
-            else connect_timeout
-        )
+        # 显式传入的值优先；没传时由下面两个 property 每次现读配置，
+        # 这样在配置中心改完超时不用重启就生效。
+        self._timeout_override = timeout
+        self._connect_timeout_override = connect_timeout
 
         self._sessions: dict[str, ClientSession] = {}
         self._stacks: dict[str, AsyncExitStack] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    @property
+    def timeout(self) -> float:
+        """单次 MCP 调用的超时。
+
+        用 property 而不是在 `__init__` 里算好：这个对象是长生命周期的，
+        存成普通属性后配置中心改完就对它无效了。
+        """
+        if self._timeout_override is not None:
+            return self._timeout_override
+        return env_positive_float("MCP_CALL_TIMEOUT", DEFAULT_CALL_TIMEOUT)
+
+    @property
+    def connect_timeout(self) -> float:
+        """建立 MCP 会话的超时，同上。"""
+        if self._connect_timeout_override is not None:
+            return self._connect_timeout_override
+        return env_positive_float("MCP_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
 
     # ------------------------------------------------------------------ #
     # 连接管理

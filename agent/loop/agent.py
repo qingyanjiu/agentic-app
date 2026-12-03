@@ -91,11 +91,8 @@ class LoopAgent:
         )
         self.max_steps = max_steps
         self.temperature = temperature
-        self.tool_timeout = (
-            env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
-            if tool_timeout is None
-            else tool_timeout
-        )
+        # 显式传入优先；没传时由下面的 property 每次现读配置
+        self._tool_timeout_override = tool_timeout
         self.context_budget = context_budget
         # 同一轮里连续失败多少次就停止重试（见主循环里的兜底）
         self.max_tool_errors = max(1, max_tool_errors)
@@ -103,6 +100,17 @@ class LoopAgent:
         self.before_tool = before_tool
         self.after_tool = after_tool
         self.on_event = on_event
+
+    @property
+    def tool_timeout(self) -> float:
+        """单轮工具调用的总超时。
+
+        每次现读配置：`LoopAgent` 在 `ws_bridge.py` 里是单例，存成普通属性
+        之后配置中心改完就对它无效了。
+        """
+        if self._tool_timeout_override is not None:
+            return self._tool_timeout_override
+        return env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
 
     # ------------------------------------------------------------------ #
     # 事件与状态
