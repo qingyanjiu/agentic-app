@@ -294,5 +294,13 @@ class KnowledgeQAPipeline:
             yield {"event": "custom", "data": chunk}
 
     async def aclose(self):
-        """释放 MCP 直连客户端，WS 会话结束时由 app.py 调用"""
-        await self.kb_client.aclose()
+        """释放检索通道的连接。
+
+        两条通道可能只配了一条（`create()` 里二选一），所以不能直接
+        `self.kb_client.aclose()`——只配了平台 HTTP 接口时 `kb_client` 是 None，
+        原来这里会抛 AttributeError，被调用处的 try/except 吞成一条 warning。
+        """
+        if self.kb_client is not None:
+            await self.kb_client.aclose()
+        if self.http_client is not None:
+            await self.http_client.aclose()

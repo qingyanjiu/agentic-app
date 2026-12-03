@@ -95,74 +95,63 @@ SPECS: tuple[Spec, ...] = (
         "KB_BASE_URL", "平台检索地址", "知识库检索", "text",
         desc="平台知识库检索接口的根地址",
         note="留空 = 关闭直连通道，知识库问答回落 sidecar",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_API_KEY", "平台密钥", "知识库检索", "secret",
         desc="平台检索接口的 API Key",
         note="留空 = 关闭直连通道",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_DATASET_IDS", "知识库 ID", "知识库检索", "text",
         desc="要检索的数据集 ID，多个用逗号分隔",
         note="留空时很多平台会返回空结果，建议显式配置",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_RETRIEVAL_PATH", "检索路径", "知识库检索", "text",
         default="/v1/api_key/datasets/draft",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_TOP_K", "检索条数", "知识库检索", "int",
         desc="检索返回的片段数，过大增加首答延迟",
         unit="条", default="5", min=1, max=50, step=1,
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_SCORE_THRESHOLD", "相似度阈值", "知识库检索", "float",
         desc="低于该值的片段不进入上下文",
         default="", min=0, max=1, step=0.05,
         note="留空 = 不传该参数（不是 0）；填 0 会放行全部片段",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_VECTOR_WEIGHT", "语义权重", "知识库检索", "float",
         desc="混合检索里语义召回占的比重，与关键词权重通常相加为 1",
         default="1.0", min=0, max=1, step=0.05,
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_KEYWORD_WEIGHT", "关键词权重", "知识库检索", "float",
         desc="混合检索里关键词召回占的比重",
         default="0.0", min=0, max=1, step=0.05,
         note="两者都为 0 会回退成纯语义（1.0 / 0.0）",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_RERANK_ENABLE", "重排开关", "知识库检索", "bool",
         desc="对召回结果再走一次重排模型", default="1",
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_RERANK_PROVIDER", "重排厂商", "知识库检索", "text",
-        default="tong_yi", effect=NEW_SESSION,
+        default="tong_yi",
     ),
     Spec(
         "KB_RERANK_MODEL", "重排模型", "知识库检索", "text",
-        default="gte-rerank", effect=NEW_SESSION,
+        default="gte-rerank",
     ),
     Spec(
         "KB_TIMEOUT", "检索超时", "知识库检索", "float",
         unit="秒", default="20", min=1, max=180, step=1,
-        effect=NEW_SESSION,
     ),
     Spec(
         "KB_SEGMENT_MAX_CHARS", "片段最大长度", "知识库检索", "int",
         desc="单个片段截断到多少字符",
         unit="字符", default="800", min=100, max=5000, step=100,
-        effect=NEW_SESSION,
     ),
 
     # ---------- 二、模型（新会话生效） ----------
@@ -292,6 +281,10 @@ GROUP_ORDER: tuple[str, ...] = (
 #   值为 ""   → 显式覆盖成空串（很多项的空串是有语义的，比如关闭 KB 直连）
 _CACHE: dict[str, str] = {}
 
+# 配置版本号：每次 reload 自增。持有"建好时就快照了配置"的实例按它判断
+# 要不要重建——比逐项比对省事，也不会漏掉某一项。
+_REVISION = 0
+
 
 # ==================================================================
 # 读取
@@ -339,6 +332,11 @@ def get_bool(name: str, default: bool) -> bool:
     if not raw:
         return default
     return raw not in ("0", "false", "off", "no")
+
+
+def revision() -> int:
+    """当前配置版本号。每次 `reload()` 自增，供"按需重建"的实例判断是否过期。"""
+    return _REVISION
 
 
 def is_overridden(name: str) -> bool:
@@ -497,6 +495,9 @@ def reload() -> None:
 
     _apply_to_environ()
 
+    global _REVISION
+    _REVISION += 1
+
     if _CACHE:
         logger.info(
             "[runtime-config] 已加载 %d 项运行时覆盖: %s",
@@ -630,7 +631,8 @@ def run_reload_hooks(kinds: Iterable[str]) -> list[str]:
 # ==================================================================
 
 def reset_for_tests() -> None:
-    """清掉内存缓存和环境变量备份记录，让状态回到"从没加载过"。"""
-    global _ENV_BACKUP
+    """清掉内存缓存、环境变量备份和版本号，让状态回到"从没加载过"。"""
+    global _ENV_BACKUP, _REVISION
     _CACHE.clear()
     _ENV_BACKUP = {}
+    _REVISION = 0

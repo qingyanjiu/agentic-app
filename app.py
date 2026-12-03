@@ -261,9 +261,13 @@ llm = llm_factory.llm
 def _rebuild_llm() -> None:
     """配置中心保存了 LLM_* 之后重建模型单例与 loop 管线。
 
-    `llm` 是模块级全局，`agent_ws` 每次连接都从全局名取值，所以换掉这里的
-    引用就能让**新会话**用上新模型；已建立的连接各自持有旧的 pipeline，
-    不受影响，也不该被强行中断。
+    生效范围分两层：
+
+    - **loop 主干**：`ws_bridge.get_pipeline()` 每轮都会被调用，这里已经
+      `reset_pipeline()` 清了缓存，所以**下一轮对话**就用新模型；
+    - **旧图的 `rag_pipeline`**：每个 WS 连接创建时把当时的 `llm` 收进了
+      闭包，这一层要等重连才换。各域的回答生成是每轮重建 graph、跟着全局走，
+      所以停在旧模型的只有意图识别。
     """
     global llm_factory, llm
     llm_factory = CustomLLMFactory()
@@ -287,6 +291,44 @@ def _rebuild_rollout() -> None:
 
 _runtime_config.register_reload_hook("llm", _rebuild_llm)
 _runtime_config.register_reload_hook("rollout", _rebuild_rollout)
+
+
+# 知识库管线是全局共享的：`KnowledgeQAPipeline` 不持有会话状态
+# （`astream_run` 的 user_id/session_id 是每次调用传的，历史走 persistor），
+# 所以不需要每个 WS 连接各建一份——这正是它以前"改了配置要重连"的原因。
+_kb_pipeline = None
+_kb_revision = -1
+
+
+async def _ensure_kb_pipeline():
+    """按配置版本号懒重建知识库管线，保证 KB_* 改动下一轮对话就生效。
+
+    `create()` 会读 `KB_*` 环境变量构造检索客户端，所以配置一变就得重建；
+    用全局 revision 比对而不是每轮重建，是为了避免每次问答都新开一组
+    httpx 连接池。
+
+    重建时把旧实例的连接关掉，否则改几次配置就漏几个连接池。
+    """
+    global _kb_pipeline, _kb_revision
+
+    revision = _runtime_config.revision()
+    if _kb_pipeline is not None and _kb_revision == revision:
+        return _kb_pipeline
+
+    old = _kb_pipeline
+    _kb_pipeline = KnowledgeQAPipeline.create(llm=llm)
+    _kb_revision = revision
+
+    if old is not None:
+        try:
+            await old.aclose()
+        except Exception as exc:
+            logger.warning("[kb] 旧知识库管线释放失败(忽略): %s", exc)
+
+    logger.info("[kb] 知识库管线已按配置版本 %s 重建", revision)
+    return _kb_pipeline
+
+
 # 打一行日志，避免"改了 .env 却不知道实际用了哪个模型"
 logger.info(
     "[startup] 模型 %s / %s @ %s",
@@ -2328,16 +2370,8 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
         await websocket.close()
         return
 
-    # 知识库直连管线：前端切到"知识库问答"模式（payload 带 mode=kb）时使用，
-    # 不走意图识别。创建失败只降级知识库模式，智能体问答不受影响
-    kb_pipeline = None
-    try:
-        # 同步创建、懒握手：sidecar 未就绪不影响创建，只影响知识库模式首次检索
-        kb_pipeline = KnowledgeQAPipeline.create(llm=llm)
-        logging.info("KnowledgeQAPipeline创建成功")
-    except Exception as e:
-        logging.error(f"KnowledgeQAPipeline创建失败（仅知识库模式不可用）: {e}")
- # 持续监听客户端消息（WebSocket长连接循环）
+    # 知识库直连管线不在这里创建：它是全局共享的，按配置版本号懒重建，
+    # 见 _ensure_kb_pipeline()。这样 KB_* 改动下一轮对话就生效，不需要重连。
     # 上一轮执行期间又收到的消息（用户抢着补一句），按顺序在这一轮结束后处理
     pending_payloads: list = []
     # 收包单独一个 task，主循环只从队列取：本轮还在跑时也能读到 stop，
@@ -2403,7 +2437,10 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
             # 跳过下面的意图识别/会话状态，直接走知识库直连管线
             # ============================================================
             if payload.get("mode") == "kb" and query:
-                if kb_pipeline is None:
+                try:
+                    kb_pipeline = await _ensure_kb_pipeline()
+                except Exception as exc:
+                    logger.error(f"知识库管线不可用: {exc}")
                     await websocket.send_text(json.dumps({
                         "event": "custom",
                         "data": {"type": "error", "content": "知识库服务未就绪，请稍后重试或切回智能体问答。"}
@@ -3263,12 +3300,9 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
         # except Exception as e:
         #     await websocket.send_text(json.dumps({"error": str(e)}))
 
-    # 会话结束：释放知识库直连客户端的 MCP/HTTP 会话
-    if kb_pipeline is not None:
-        try:
-            await kb_pipeline.aclose()
-        except Exception:
-            logger.warning("KnowledgeQAPipeline 释放失败(忽略)")
+    # 知识库管线是全局共享的，连接结束时不关闭：
+    # 否则 A 用户断开会把 B 用户正在用的连接池一起关掉。
+    # 它只在配置变更时由 _ensure_kb_pipeline() 重建并释放旧实例。
 
 
 

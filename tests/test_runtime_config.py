@@ -309,7 +309,8 @@ def test_snapshot_exposes_metadata(cfg):
     assert top_k["label"] == "检索条数"
     assert top_k["unit"] == "条"
     assert top_k["min"] == 1 and top_k["max"] == 50
-    assert top_k["effect"] == rc.NEW_SESSION
+    # KB_* 由管线按配置版本号懒重建，下一轮对话就生效
+    assert top_k["effect"] == rc.IMMEDIATE
 
 
 def test_snapshot_marks_overridden(cfg):
@@ -364,3 +365,40 @@ def test_run_reload_hooks_tolerates_failing_hook(cfg):
         assert rc.run_reload_hooks({"llm"}) == []
     finally:
         rc._RELOAD_HOOKS.pop("llm", None)
+
+
+# ============================================================
+# 配置版本号（供"按需重建"的实例判断是否过期）
+# ============================================================
+
+def test_revision_increments_on_reload(cfg):
+    before = rc.revision()
+    rc.reload()
+    assert rc.revision() > before
+
+
+def test_revision_increments_after_save(cfg):
+    before = rc.revision()
+    rc.set_many({"KB_TOP_K": "8"})
+    assert rc.revision() > before
+
+
+def test_revision_increments_after_clear(cfg):
+    rc.set_many({"KB_TOP_K": "8"})
+    before = rc.revision()
+    rc.clear("KB_TOP_K")
+    assert rc.revision() > before
+
+
+def test_kb_items_apply_on_next_turn():
+    """KB_* 现在由管线按版本号懒重建，下一轮对话就生效，不该标成新会话生效。"""
+    for spec in rc.SPECS:
+        if spec.name.startswith("KB_"):
+            assert spec.effect == rc.IMMEDIATE, spec.name
+
+
+def test_llm_items_still_need_new_session():
+    """LLM_* 仍标 new_session：旧图的 rag_pipeline 那一层要重连才换。"""
+    for spec in rc.SPECS:
+        if spec.name.startswith("LLM_"):
+            assert spec.effect == rc.NEW_SESSION, spec.name
