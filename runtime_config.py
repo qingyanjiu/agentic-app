@@ -123,7 +123,7 @@ SPECS: tuple[Spec, ...] = (
         "KB_SCORE_THRESHOLD", "相似度阈值", "知识库检索", "float",
         desc="低于该值的片段不进入上下文",
         default="0.5", min=0, max=1, step=0.05,
-        note="清空该项 = 不传该参数（不是 0）；填 0 会放行全部片段",
+        note="填 0 = 不做阈值过滤（放行全部片段）",
     ),
     Spec(
         "KB_VECTOR_WEIGHT", "语义权重", "知识库检索", "float",
@@ -589,13 +589,21 @@ def visible_specs() -> tuple[Spec, ...]:
 def _shown_value(spec: Spec, current: str) -> str:
     """快照里给页面看的当前值。
 
-    枚举项没配置时回落到出厂默认，页面上始终有选中项——否则 RadioGroup 一个
-    都不亮，看着像坏了。这只是展示值：`overridden` 仍是 False，用户不动就
-    不会提交，也不会凭空写一条覆盖进库。
+    没配（或配成空）时回落到出厂默认，页面上不会出现空输入框：
+    - `enum`：RadioGroup 一个都不亮，看着像坏了
+    - `int` / `float`：空着没人知道该填多少，先给一个数
+
+    这只是展示值：`overridden` 仍然按真实覆盖状态给，用户不动就不会提交，
+    也不会凭空写一条覆盖进库。
+
+    `text` / `secret` 刻意不回落：密钥不能乱填；地址和模型名回落成 openai
+    的默认反而会误导（部署可能配的是 ollama）。
     """
-    if spec.kind == "enum" and not current and spec.default:
+    if current:
+        return current
+    if spec.kind in ("enum", "int", "float") and spec.default:
         return spec.default
-    return current
+    return ""
 
 
 def snapshot() -> list[dict[str, Any]]:

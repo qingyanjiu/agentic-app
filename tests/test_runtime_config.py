@@ -501,3 +501,21 @@ def test_enum_value_falls_back_to_default_in_snapshot(cfg):
     assert items["LLM_THINKING"]["value"] == "disabled"
     assert items["LLM_THINKING"]["overridden"] is False
     assert items["LLM_REASONING_EFFORT"]["value"] == "low"
+
+
+def test_numeric_value_falls_back_to_default_in_snapshot(cfg):
+    """数字项没配置时页面要显示数值，不能是空输入框。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_TEMPERATURE"]["value"] == "0"
+    assert items["LLM_MAX_TOKENS"]["value"] == "8192"
+    assert items["KB_TOP_K"]["value"] == "5"
+    assert items["SESSION_TTL_SECONDS"]["value"] == "1800"
+    # 展示值回落不等于被覆盖
+    assert items["LLM_TEMPERATURE"]["overridden"] is False
+
+
+def test_text_and_secret_do_not_fall_back(cfg):
+    """地址和密钥不回落：回落成默认会误导，密钥更不能凭空填。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_BASE_URL"]["value"] == ""
+    assert items["LLM_API_KEY"]["value"] == "未配置"
