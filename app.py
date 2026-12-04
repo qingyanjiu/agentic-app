@@ -55,6 +55,16 @@ from mcp_client.scene_mcp_client import SceneMcpClient
 from agent.scene_control import build_scene_control_graph
 from memory.session_state import session_state, IntentState
 
+from memory.token_usage_store import set_turn
+from utils.connection_manager import (
+    register_connection,
+    unregister_connection,
+    restore_opened_total,
+    start_sampler,
+    stop_sampler,
+)
+from utils.turn_timer import TurnTimedWebSocket
+
 # docker开发环境
 # docker run -d -v /Users/louisliu/dev/AI_projects/agentic-app:/root/agentic-app --name langchain-agent-dev qingyanjiu/langchain:1.0.3 tail -f /dev/null
 
@@ -90,6 +100,12 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# 运营后台只读统计：/admin/api/token、/overview、/intent、/connections
+# 鉴权见 admin_api/auth.py（服务令牌 + 页面口令）。配置中心（config）尚未迁入。
+from admin_api import router as admin_api_router
+
+app.include_router(admin_api_router)
 # ============================================================
 # 会话历史只读接口（默认不挂载）
 #
@@ -130,6 +146,32 @@ async def startup():
         get_store()
     except Exception as exc:  # 存储不可用不该拦住启动
         logger.warning(f"[startup] 对话历史存储初始化失败（不落盘，仅内存）: {exc}")
+
+    # 埋点表在启动时建好：大屏接口不会因为「还没人提问」而查不到表
+    try:
+        from memory.chat_event_store import ensure_table as ensure_event_table
+        from memory.intent_usage_store import ensure_table as ensure_intent_table
+        from memory.token_usage_store import ensure_table as ensure_token_table
+
+        ensure_token_table()
+        ensure_event_table()
+        ensure_intent_table()
+    except Exception as exc:  # 埋点初始化失败不影响服务启动
+        logger.warning(f"[startup] 埋点表初始化失败（忽略）: {exc}")
+
+    # 在线连接采样：建表 + 从当天最后一条采样恢复「今日累计」，再起后台采样任务。
+    # 不恢复的话每次重启大屏的「今日累计」都会被打回 0。
+    try:
+        from memory.connection_store import (
+            ensure_table as ensure_conn_table,
+            latest_opened_total_today,
+        )
+
+        ensure_conn_table()
+        restore_opened_total(latest_opened_total_today())
+        start_sampler()
+    except Exception as exc:  # 采样起不来不影响对话
+        logger.warning(f"[startup] 连接采样初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
     from agent.intent import get_classifier
     await get_classifier()
@@ -175,6 +217,7 @@ async def startup():
 async def shutdown():
     """进程退出时释放场景 MCP 直连的 HTTP 会话（全局单例，不能按连接关闭）"""
     global _scene_client, _scene_graph
+    stop_sampler()
     if _scene_client is not None:
         try:
             await _scene_client.aclose()
@@ -755,7 +798,19 @@ session_id - 会话id，可以为空，为空就新建session
 '''
 @app.websocket("/chat/{user_id}/{session_id}")
 async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
+    # 在线连接计数：连接建立即登记，断开（含异常/提前 return）一定注销。
+    # 包一层而不是散落在内部 return 点，少一个出口就少一处泄漏。
+    conn_id = register_connection(user_id)
+    try:
+        await _agent_ws_impl(websocket, user_id, session_id)
+    finally:
+        unregister_connection(conn_id)
+
+
+async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     await websocket.accept()# 接受客户端WebSocket连接
+    # 计时代理：统计首字时长/总时长，识别 answer 与 done 事件（见 utils/turn_timer.py）
+    websocket = TurnTimedWebSocket(websocket)
     
     # 新对话，生成新的sessionid
     if (not session_id):
@@ -788,6 +843,7 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 payload = pending_payloads.pop(0)
                 if payload is None:
                     logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+                    websocket.abort_turn()
                     pump_task.cancel()
                     return
             else:
@@ -795,6 +851,7 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 raw = await inbox.get()
                 if raw is None:
                     logging.info(f"客户端已断开 -- {user_id}-{session_id}")
+                    websocket.abort_turn()
                     pump_task.cancel()
                     return
                 payload = json.loads(raw)
@@ -808,6 +865,17 @@ async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str]
                 continue
             # 从 payload 中获取用户输入
             query = payload.get("query", "")
+            # Token 埋点：标记这一轮的身份。loop 用 create_task 启动时会继承
+            # 当前上下文，所以下游不需要再层层传 user/session；每轮换一个
+            # request_id，用来把同一轮里的多次模型调用聚合成一次提问。
+            set_turn(
+                request_id=uuid.uuid4().hex,
+                user_id=user_id,
+                session_id=str(session_id),
+                source="graph",
+            )
+            # 开始计时：done/error 时写一行 t_chat_event（首字时长 + 总时长）
+            websocket.begin_turn()
             # 每轮开头打一行：谁、哪个会话、问了什么（排查时全靠它对齐时间线）
             logging.info(
                 f"[chat] 收到提问 user={user_id} session={session_id} "

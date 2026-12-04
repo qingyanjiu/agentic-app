@@ -21,10 +21,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from types import SimpleNamespace as NS
 from typing import Awaitable, Callable
 
 from openai import AsyncOpenAI
+
+from memory.intent_usage_store import record_intent_call
 
 from .env import env_positive_float
 from .registry import ToolRegistry
@@ -349,7 +352,15 @@ class LoopAgent:
                     "tool_start",
                     {"name": name, "arguments": tc.function.arguments},
                 )
+                # 意图埋点：L2 一轮可能调多个工具，按「每次调用」计数才准确。
+                # 先解析参数（失败也不影响 _execute 自己报错），再计时执行。
+                try:
+                    intent_args = parse_args(tc.function.arguments)
+                except ValueError:
+                    intent_args = {}
+                started = time.monotonic()
                 outcome = await self._execute(name, tc.function.arguments)
+                self._record_intent(name, intent_args, outcome, started)
                 all_terminate = all_terminate and outcome.terminate
                 # 同一轮里模型会不停换工具/换参数重试，每轮都输出一段几乎相同的
                 # 解释；前端 answer 是追加语义，最后会堆成一屏重复内容
@@ -462,6 +473,29 @@ class LoopAgent:
             stop_reason="max_steps",
         )
 
+    def _record_intent(
+        self,
+        name: str,
+        args: dict,
+        outcome: ToolOutcome,
+        started: float,
+    ) -> None:
+        """埋点：这次工具调用属于哪个域/小模块。失败不影响本轮（内部已吞异常）。"""
+        spec = self.registry.get(name)
+        domain, query_type = spec.describe_intent(args) if spec is not None else ("", "")
+        record_intent_call(
+            level="L2",
+            domain=domain,
+            query_type=query_type,
+            tool=name,
+            total_ms=int((time.monotonic() - started) * 1000),
+            status=(
+                "timeout"
+                if outcome.timed_out
+                else ("error" if outcome.is_error else "ok")
+            ),
+        )
+
     async def _execute(self, name: str, raw_args: str | None) -> ToolOutcome:
         spec = self.registry.get(name)
         if spec is None:
@@ -521,6 +555,7 @@ class LoopAgent:
                     "不要换工具或换参数重试。"
                 ),
                 is_error=True,
+                timed_out=True,
                 terminate=True,
             )
         except asyncio.TimeoutError:
@@ -531,6 +566,7 @@ class LoopAgent:
                     f"请直接告诉用户接口超时、稍后再试，不要换工具或换参数重试。"
                 ),
                 is_error=True,
+                timed_out=True,
                 terminate=True,
             )
         except Exception as exc:

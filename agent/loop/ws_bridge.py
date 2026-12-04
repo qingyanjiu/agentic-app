@@ -300,17 +300,22 @@ async def handle_chat(
             {"event": "custom", "data": {"type": "answer", "content": result.text}},
         )
 
-    await _send(
-        websocket,
-        {
-            "status": "done",
-            "level": result.level,
-            "escalated": result.escalated,
-        },
-    )
+    done: dict[str, Any] = {
+        "status": "done",
+        "level": result.level,
+        "escalated": result.escalated,
+    }
+    # 单意图轮次带上业务域，供 t_chat_event 做「按专题」切分；
+    # L2 多步查询没有单一域，不传这两个键（逐次调用明细在 t_intent_call）。
+    if result.domain:
+        done["domain"] = result.domain
+    if result.query_type:
+        done["query_type"] = result.query_type
+    await _send(websocket, done)
     logger.info(
         f"[loop] done level={result.level} reason={result.stop_reason} "
-        f"escalated={result.escalated} streamed={streamed_chars} "
+        f"escalated={result.escalated} domain={result.domain or '-'} "
+        f"query_type={result.query_type or '-'} streamed={streamed_chars} "
         f"rollout={decision.reason if decision else '-'} query={query!r}"
     )
     return True
