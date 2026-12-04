@@ -104,6 +104,7 @@ class Executor:
                     "接口超时，请稍后再试。"
                 ),
                 is_error=True,
+                timed_out=True,
             )
         except ToolTimeoutError as exc:
             # 超时后不 escalate：转 L2 只会把同一个慢接口再调一次。
@@ -111,6 +112,7 @@ class Executor:
             return ToolOutcome(
                 text=f"{exc}。接口超时，请稍后再试。",
                 is_error=True,
+                timed_out=True,
             )
         except Exception as exc:
             logger.exception(f"[executor] 工具 {tool} 执行异常")

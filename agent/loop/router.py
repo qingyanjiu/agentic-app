@@ -180,6 +180,8 @@ class RoutePlan:
     confidence: float = 0.0
     reason: str = ""
     needs_confirm: bool = False
+    # 命中的业务小模块；L0 场景指令为空。只用于统计与日志。
+    query_type: str = ""
 
 
 class Router:
@@ -334,6 +336,7 @@ class Router:
             missing=plan.missing,
             confidence=score,
             reason=plan.note or "classified",
+            query_type=plan.query_type,
         )
 
     # ------------------------------------------------------------------ #
@@ -353,4 +356,5 @@ class Router:
             missing=plan.missing,
             confidence=1.0,
             reason="pending_merge",
+            query_type=plan.query_type,
         )

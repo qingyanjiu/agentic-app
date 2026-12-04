@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass, field
+
+from memory.intent_usage_store import record_intent_call
 
 from .composer import Composer, ask_text
 from .entities import EntityList
@@ -56,6 +59,10 @@ class PipelineResult:
     escalated: bool = False
     # 结构化清单（设备列表这类），L1 直出时由工具产出，供 ws_bridge 发 list 事件
     entities: EntityList | None = None
+    # 单意图轮次的业务域 / 小模块（L1 直连、L0 场景）；L2 多步查询为空，
+    # 逐次调用明细见 t_intent_call。
+    domain: str = ""
+    query_type: str = ""
 
     def to_dict(self) -> dict:
         data = {
@@ -67,6 +74,10 @@ class PipelineResult:
         }
         if self.entities:
             data["entities"] = self.entities.to_dict()
+        if self.domain:
+            data["domain"] = self.domain
+        if self.query_type:
+            data["query_type"] = self.query_type
         return data
 
 
@@ -102,11 +113,23 @@ class ChatPipeline:
 
         # ---------- L0 场景控制：暂不接管，交回旧链路 ----------
         if plan.tool is None:
+            # 场景动作由旧链路执行，这里只记「识别到了一条场景指令」。
+            # query_type 记命中的判定原因（scene_command / scene_monitor / ...），
+            # 用来区分正则、向量兜底、多步流程各自的占比。
+            record_intent_call(
+                level=plan.level,
+                domain=plan.domain,
+                query_type=plan.reason,
+                tool="scene",
+                total_ms=0,
+                status="handoff",
+            )
             return PipelineResult(
                 text="场景控制暂未接入新链路，请走原有场景通道。",
                 level=plan.level,
                 stop_reason="handoff",
                 tool_calls=[{"name": "scene", "handoff": True}],
+                domain=plan.domain,
             )
 
         # ---------- 缺参数：模板追问 + 记 pending ----------
@@ -125,10 +148,30 @@ class ChatPipeline:
                 level=plan.level,
                 stop_reason="asked",
                 tool_calls=[{"name": plan.tool, "missing": plan.missing}],
+                domain=plan.domain,
+                query_type=plan.query_type,
             )
 
         # ---------- L1 直连 ----------
+        started = time.monotonic()
         outcome = await self.executor.execute(plan.tool, plan.args)
+        elapsed_ms = int((time.monotonic() - started) * 1000)
+        # 每次实际执行的工具调用记一行；query_type 以路由结果为准，
+        # 路由没带时用注册表里的解析器兜底（两者用的是同一份 slots 逻辑）。
+        spec_domain, spec_query_type = self._intent_of(plan.tool, plan.args)
+        query_type = plan.query_type or spec_query_type
+        record_intent_call(
+            level=plan.level,
+            domain=plan.domain or spec_domain,
+            query_type=query_type,
+            tool=plan.tool,
+            total_ms=elapsed_ms,
+            status=(
+                "timeout"
+                if outcome.timed_out
+                else ("error" if outcome.is_error else "ok")
+            ),
+        )
 
         # 工具说"我搞不定" → 升级到 loop 换工具重试
         if outcome.escalate:
@@ -164,6 +207,8 @@ class ChatPipeline:
                 stop_reason="answered",
                 tool_calls=tool_records,
                 entities=outcome.entities,
+                domain=plan.domain,
+                query_type=query_type,
             )
 
         text = await self.composer.compose(
@@ -175,7 +220,17 @@ class ChatPipeline:
             level=plan.level,
             stop_reason="answered",
             tool_calls=tool_records,
+            domain=plan.domain,
+            query_type=query_type,
         )
+
+    def _intent_of(self, tool: str, args: dict) -> tuple[str, str]:
+        """工具属于哪个域/小模块。注册表里没有时返回空串，不影响执行。"""
+        registry = getattr(self.executor, "registry", None)
+        spec = registry.get(tool) if registry is not None else None
+        if spec is None:
+            return "", ""
+        return spec.describe_intent(args)
 
     def _is_passthrough(self, tool: str, outcome) -> bool:
         """工具结果是否已经是面向用户的成品文本（设备清单这类）。

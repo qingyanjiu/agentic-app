@@ -222,13 +222,24 @@ def route_from(cfg: QueryDomain, query: str) -> DomainPlan:
         return DomainPlan(
             tool="",
             note=f"query_type={query_type} 后端暂未接入",
+            query_type=query_type,
         )
     return DomainPlan(
         tool=cfg.tool_name,
         args={"query": query},
         missing=missing,
         note=missing[0] if missing else "",
+        query_type=query_type,
     )
+
+
+def _query_type_of(cfg: QueryDomain) -> Callable[[dict], str]:
+    """埋点用：复用 execute 里同一份解析，回答"这次调用属于哪个小模块"。"""
+
+    def _resolve(args: dict) -> str:
+        return cfg.resolve(str(args.get("query") or ""))[0]
+
+    return _resolve
 
 
 def preview_from(cfg: QueryDomain, query: str) -> dict:
@@ -276,7 +287,9 @@ def build_from(cfg: QueryDomain, toolbox: McpToolbox) -> DomainSpec:
         except ToolTimeoutError as exc:
             # 超时 = 根本没取到数据；空 = 接口正常但没数据。两者话术必须分开，
             # 否则用户看到「一会儿说超时、一会儿说为空」，会以为服务坏了。
-            return ToolOutcome(_timeout_note(cfg, query_type, exc), is_error=True)
+            return ToolOutcome(
+                _timeout_note(cfg, query_type, exc), is_error=True, timed_out=True
+            )
         except Exception as exc:
             return ToolOutcome(f"查询失败：{exc}", is_error=True)
 
@@ -297,6 +310,8 @@ def build_from(cfg: QueryDomain, toolbox: McpToolbox) -> DomainSpec:
                 description=cfg.tool_description,
                 parameters=tool_schema(_QUERY_PARAM, ["query"]),
                 execute=execute,
+                domain=cfg.name,
+                query_type_of=_query_type_of(cfg),
             )
         ],
         # 自检 / 发现去重用：这个域会打到哪些 MCP 工具（去重保序）

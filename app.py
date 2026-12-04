@@ -71,6 +71,13 @@ from graph.scene_control_langgraph import build_scene_control_graph
 from memory.session_state import session_state, IntentState
 from memory.token_usage_store import set_turn
 from utils.turn_timer import TurnTimedWebSocket
+from utils.connection_manager import (
+    register_connection,
+    unregister_connection,
+    restore_opened_total,
+    start_sampler,
+    stop_sampler,
+)
 from admin_api import router as admin_api_router
 
 # docker开发环境
@@ -353,12 +360,28 @@ async def startup():
     # 埋点表在启动时建好：大屏接口不会因为「还没人提问」而查不到表
     try:
         from memory.chat_event_store import ensure_table as ensure_event_table
+        from memory.intent_usage_store import ensure_table as ensure_intent_table
         from memory.token_usage_store import ensure_table as ensure_token_table
 
         ensure_token_table()
         ensure_event_table()
+        ensure_intent_table()
     except Exception as exc:  # 埋点初始化失败不影响服务启动
         logger.warning(f"[startup] 埋点表初始化失败（忽略）: {exc}")
+
+    # 在线连接采样：建表 + 从当天最后一条采样恢复「今日累计」，再起后台采样任务。
+    # 不恢复的话每次重启大屏的「今日累计」都会被打回 0。
+    try:
+        from memory.connection_store import (
+            ensure_table as ensure_conn_table,
+            latest_opened_total_today,
+        )
+
+        ensure_conn_table()
+        restore_opened_total(latest_opened_total_today())
+        start_sampler()
+    except Exception as exc:  # 采样起不来不影响对话
+        logger.warning(f"[startup] 连接采样初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
     from agent.intent import get_classifier
     await get_classifier()
@@ -404,6 +427,7 @@ async def startup():
 async def shutdown():
     """进程退出时释放场景 MCP 直连的 HTTP 会话（全局单例，不能按连接关闭）"""
     global _scene_client, _scene_graph
+    stop_sampler()
     if _scene_client is not None:
         try:
             await _scene_client.aclose()
@@ -2342,6 +2366,16 @@ session_id - 会话id，可以为空，为空就新建session
 '''
 @app.websocket("/chat/{user_id}/{session_id}")
 async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
+    # 在线连接计数：连接建立即登记，断开（含异常/提前 return）一定注销。
+    # 包一层而不是散落在内部 return 点，少一个出口就少一处泄漏。
+    conn_id = register_connection(user_id)
+    try:
+        await _agent_ws_impl(websocket, user_id, session_id)
+    finally:
+        unregister_connection(conn_id)
+
+
+async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     await websocket.accept()# 接受客户端WebSocket连接
     # 计时代理：统计首字时长/总时长，识别 answer 与 done 事件（见 utils/turn_timer.py）
     websocket = TurnTimedWebSocket(websocket)
@@ -3320,6 +3354,15 @@ session_id - 会话id，可以为空，为空就新建session
 '''
 @app.websocket("/gen_doc/{user_id}/{session_id}")
 async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
+    # 同一套在线连接计数：报告生成和对话共用 ConnectionManager
+    conn_id = register_connection(user_id)
+    try:
+        await _doc_ws_impl(websocket, user_id, session_id)
+    finally:
+        unregister_connection(conn_id)
+
+
+async def _doc_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     # 1. 接受WebSocket连接
     await websocket.accept()
     # 计时代理：报告生成没有 answer 事件，只统计总时长（见 utils/turn_timer.py）
