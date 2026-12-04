@@ -18,6 +18,7 @@ from fastapi import APIRouter, Depends, Query
 
 from admin_api.auth import require_screen_access
 from admin_api.ranges import FIRST_SEEN_SQL, RANGE_SQL
+from utils.connection_manager import manager
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
@@ -55,7 +56,8 @@ def _average(values: list[int]) -> float | None:
     return round(sum(values) / len(values), 1)
 
 
-def _empty(range_name: str) -> dict[str, Any]:
+def _empty(range_name: str, live: dict[str, Any] | None = None) -> dict[str, Any]:
+    live = live or {}
     return {
         "range": range_name,
         "turns": 0,
@@ -70,6 +72,9 @@ def _empty(range_name: str) -> dict[str, Any]:
         "avg_total_ms": None,
         "p50_total_ms": None,
         "p95_total_ms": None,
+        # 实时量，和 range 无关；概览页顶部 KPI 直接取这两个字段
+        "online_connections": int(live.get("connections") or 0),
+        "online_users": int(live.get("users") or 0),
     }
 
 
@@ -137,7 +142,8 @@ def overview(
             conn.close()
     except sqlite3.Error as exc:
         logger.warning("[admin] 概览查询失败（可能表还没建）: %s", exc)
-        return {"code": 0, "data": _empty(range), "msg": "no data"}
+        # 连接数是进程内实时值，不依赖表，表坏了也照样返回
+        return {"code": 0, "data": _empty(range, manager.stats()), "msg": "no data"}
 
     first_values = [
         int(row["first_token_ms"])
@@ -150,6 +156,7 @@ def overview(
 
     turns = int(summary["turns"] or 0)
     ok_turns = int(summary["ok_turns"] or 0)
+    live = manager.stats()
 
     data = {
         "range": range,
@@ -165,5 +172,8 @@ def overview(
         "avg_total_ms": _average(total_values),
         "p50_total_ms": _percentile(total_values, 0.50),
         "p95_total_ms": _percentile(total_values, 0.95),
+        # 实时连接：顶部 KPI「在线人数」直接用，不必再调 /connections
+        "online_connections": int(live["connections"]),
+        "online_users": int(live["users"]),
     }
     return {"code": 0, "data": data, "msg": "ok"}

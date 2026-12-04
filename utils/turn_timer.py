@@ -46,6 +46,8 @@ class TurnTimedWebSocket:
             "start": time.monotonic(),
             "first_token_ms": None,
             "level": None,
+            "domain": None,
+            "query_type": None,
             "status": "ok",
             "finalized": False,
         }
@@ -88,6 +90,11 @@ class TurnTimedWebSocket:
         if payload.get("status") == "done":
             if payload.get("level"):
                 turn["level"] = str(payload.get("level"))
+            # 单意图轮次（L1 / L0）才有这两个字段；L2 多步查询没有单一域。
+            if payload.get("domain"):
+                turn["domain"] = str(payload.get("domain"))
+            if payload.get("query_type"):
+                turn["query_type"] = str(payload.get("query_type"))
             self._finish()
 
     def _finish(self) -> None:
@@ -101,6 +108,8 @@ class TurnTimedWebSocket:
             session_id=turn["session_id"],
             user_id=turn["user_id"],
             level=turn["level"],
+            domain=turn["domain"],
+            query_type=turn["query_type"],
             first_token_ms=turn["first_token_ms"],
             total_ms=total_ms,
             status=turn["status"],

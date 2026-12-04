@@ -41,7 +41,7 @@ from ..entities import KIND_DEVICE, Entity, EntityList
 from ..govern import govern
 from ..registry import DomainSpec
 from ..runtime import McpToolbox
-from ..types import DomainPlan, ToolOutcome, ToolSpec, tool_schema
+from ..types import DomainPlan, ToolOutcome, ToolSpec, ToolTimeoutError, tool_schema
 
 logger = logging.getLogger(__name__)
 
@@ -765,9 +765,18 @@ def route_plan(query: str) -> DomainPlan:
                 args={"query": query},
                 missing=["device_keyword"],
                 note="详情查询缺设备名称/编号",
+                query_type="device_query__detail",
             )
-        return DomainPlan(tool="device_query__detail", args={"query": query})
-    return DomainPlan(tool="device_query__list", args={"query": query})
+        return DomainPlan(
+            tool="device_query__detail",
+            args={"query": query},
+            query_type="device_query__detail",
+        )
+    return DomainPlan(
+        tool="device_query__list",
+        args={"query": query},
+        query_type="device_query__list",
+    )
 
 
 async def find_devices(
@@ -807,7 +816,11 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
             rows, matched, floor, keyword = await find_devices(toolbox, query)
         except Exception as exc:
             logger.warning(f"[loop] 设备列表查询失败：{exc}")
-            return ToolOutcome(f"设备列表查询失败：{exc}", is_error=True)
+            return ToolOutcome(
+                f"设备列表查询失败：{exc}",
+                is_error=True,
+                timed_out=isinstance(exc, ToolTimeoutError),
+            )
 
         total = len(rows)
         logger.info(
@@ -906,7 +919,11 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
             detail = await toolbox.call(SERVER, TOOL_DETAIL, {"id": device_id})
         except Exception as exc:
             logger.warning(f"[loop] 设备详情查询失败：{exc}")
-            return ToolOutcome(f"设备详情查询失败：{exc}", is_error=True)
+            return ToolOutcome(
+                f"设备详情查询失败：{exc}",
+                is_error=True,
+                timed_out=isinstance(exc, ToolTimeoutError),
+            )
 
         return ToolOutcome(govern(detail, label="device_detail"))
 
@@ -927,6 +944,8 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
                 execute=list_devices,
                 # 列表本身就是成品文本，L1 直出，不交给模型复述
                 passthrough=True,
+                domain="device_query",
+                query_type_of=lambda _args: "device_query__list",
             ),
             ToolSpec(
                 name="device_query__detail",
@@ -937,6 +956,8 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
                 ),
                 parameters=tool_schema(_QUERY_PARAM, ["query"]),
                 execute=device_detail,
+                domain="device_query",
+                query_type_of=lambda _args: "device_query__detail",
             ),
         ],
         # 自检 / 发现去重用：这个域会打到哪些 MCP 工具
