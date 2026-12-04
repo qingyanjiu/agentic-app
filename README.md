@@ -17,6 +17,8 @@
   L2 loop agent → 模型自选工具、多轮调用，全程流式。
 - **场景控制**：20 个场景动作（切楼层、看监控、改天气、防区布防…），设备名自动解析成点位 tag。
 - **结构化清单**：设备列表由工具层产出 `list` 事件，不经模型改写。
+- **运营统计**：四张埋点表（token 用量 / 每轮时长 / 每次工具调用 / 在线连接采样），
+  大屏通过 `/admin/api/{token,overview,intent,connections}` 读取。
 
 ## 快速开始
 
@@ -35,17 +37,19 @@ MCP_BASE_URL=http://<sidecar-host>:2223/mcp    # Java MCP sidecar
 ```
 
 调试页：直接用浏览器打开 `web/index.html`（纯静态，后端不在 8001 时在 URL 上带 `?ws=ws://host:port`）。
-服务本身**只有 WS `/chat`** 一个业务端点，没有上传/报告/语音这类 HTTP 接口 —— 那些以后按插件接入。
+业务端点只有 WS `/chat`；另有 `/admin/api/*` 四个只读统计接口给大屏用（上传/报告/语音这类 HTTP 接口没有）。
 
 ## 目录速览
 
 ```
-app.py                 FastAPI 入口：WS /chat、分流编排
+app.py                 FastAPI 入口：WS /chat、/admin/api 只读统计、分流编排
+admin_api/             运营后台只读统计（token / overview / intent / connections）
 agent/loop/            Loop Agent（router / pipeline / agent / domains / runtime / ws_bridge）
 agent/scene_control.py UE 场景控制编排（顺序调用，无图引擎）
 agent/intent/          意图分类（BGE 向量）+ 槽位抽取（正则/词典）
 mcp_client/            MCP 配置与直连客户端（scene / knowledge）
-memory/session_state.py 追问态会话（内存 + TTL）
+memory/                追问态、对话历史落盘、四张埋点表（token / event / intent / conn）
+utils/                 WS 计时代理、在线连接计数
 models/llm.py          唯一模型配置（openai 兼容 / ollama）
 web/                   调试页（纯静态，直接用浏览器打开）　tests/  pytest　scripts/  打包与冒烟
 ```
@@ -54,7 +58,7 @@ web/                   调试页（纯静态，直接用浏览器打开）　tes
 
 ```bash
 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 python3 -m pytest tests -q
-# 期望：544 passed / 1 skipped / 7 xfailed
+# 期望：618 passed / 1 skipped / 7 xfailed
 python tools/eval_intent.py                  # 意图识别评测门禁（分级退出码）
 ```
 
