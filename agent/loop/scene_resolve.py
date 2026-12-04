@@ -82,12 +82,19 @@ _STRIP_ACTION = re.compile(
     r"^(?:切回|切到|切换到|切换|回到|返回|退出|关闭|关掉|打开|开启|查看|调出|显示|展示|看看|看一下|看下|看|"
     r"恢复|复原|还原|重置|复位)+"
 )
-# 范围词：整栋楼/全部楼层这种是场景视角，不是设备名
 # 范围词：整栋楼/全部楼层这种是场景视角，不是设备名。
 # 「楼栋」「整楼」必须在这里：用户说「恢复楼栋」「切回楼栋」时指的是整栋楼
 # 视角，漏掉就会被当成设备名去查台账，回一句「匹配到 12 台设备，请选择」。
 _SCOPE_WORD = re.compile(
     r"整栋|全楼|整楼|全栋|楼栋|整个|全部|所有|园区|整层|全层|楼层|大楼|这栋|该栋|本栋"
+)
+# 场景视角类词：剥掉动作词后剩下的「视角」「画面」是场景概念，不是设备名。
+# 「恢复视角」「重置视角」曾因 bool(residual) 判据被当成设备名去查台账，
+# 回了用户「这个条件匹配到 579 台设备」。这里显式排除。
+_SCENE_VIEW_WORD = re.compile(r"视角|画面|镜头|场景|弹窗|全景|俯视|视图")
+_RESTORE_VIEW = re.compile(
+    r"^(?:恢复|复原|还原|重置|复位|回到|返回)\s*(?:到)?\s*"
+    r"(?:视角|画面|镜头|场景|弹窗|全景|俯视|视图)[。！!]?$"
 )
 
 
@@ -102,6 +109,11 @@ def has_device_reference(query: str) -> bool:
         return False
     if _ORDINAL_RE.search(text) or _PRONOUN_RE.search(text):
         return True
+
+    # 「恢复画面」「重置画面」是视角操作，不是要看某一路监控；
+    # 而「打开画面」确实要画面，所以只认"恢复类动词 + 视角类名词"的整句形态。
+    if _RESTORE_VIEW.match(text):
+        return False
     if _TYPE_WORD_RE.search(text):
         return True
     # 环境指令（时间/天气）交给 scene_set_env，不查台账。放在设备类型词之后：
@@ -109,7 +121,7 @@ def has_device_reference(query: str) -> bool:
     if _ENV_WORD.search(text):
         return False
     residual = _STRIP_ACTION.sub("", text).strip(" 的，,。：:")
-    if len(residual) < 3 or _SCOPE_WORD.search(residual):
+    if len(residual) < 3 or _SCOPE_WORD.search(residual) or _SCENE_VIEW_WORD.search(residual):
         return False
     return True
 
