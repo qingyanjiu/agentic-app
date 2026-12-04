@@ -43,6 +43,8 @@ class ToolOutcome:
     # 结构化的清单结果（设备列表这类）。给前端渲染可点控件用，
     # 不参与回填给模型（模型只看 text），也不经过模型转述。
     entities: EntityList | None = None
+    # 超时（接口/工具），供大屏单独统计「超时率」。普通失败不算超时。
+    timed_out: bool = False
 
 
 @dataclass(slots=True)
@@ -63,6 +65,30 @@ class ToolSpec:
     # 列表类结果让模型复写一遍，只会多出"根据查询结果""以下是"这类废话，
     # 还多花 1~2 秒和一次 token。
     passthrough: bool = False
+    # ---- 埋点元数据（不影响给模型看的 schema / description）----
+    # 所属业务域。留空时按工具名前缀推断（person_status__query → person_status）。
+    domain: str = ""
+    # args → query_type。查询类工具都在 execute 里解析子类型，这里复用同一份
+    # 解析逻辑，用于统计「每次调用落在哪个小模块」，不参与路由或执行。
+    query_type_of: Callable[[dict], str] | None = None
+
+    def describe_intent(self, args: dict | None = None) -> tuple[str, str]:
+        """返回 (domain, query_type)，供调用埋点使用。
+
+        设计成永不抛异常：它只服务于统计，解析失败时退回工具名，
+        绝不能因为埋点把一个正常工具调用变成异常。
+        """
+        prefix, _, suffix = self.name.partition("__")
+        domain = self.domain or prefix
+        query_type = ""
+        if self.query_type_of is not None:
+            try:
+                query_type = str(self.query_type_of(args or {}) or "")
+            except Exception:
+                query_type = ""
+        if not query_type:
+            query_type = suffix or self.name
+        return domain, query_type
 
     def to_openai(self) -> dict:
         """转成 OpenAI function calling 的 tool 定义。"""
@@ -148,3 +174,6 @@ class DomainPlan:
     args: dict = field(default_factory=dict)
     missing: list[str] = field(default_factory=list)
     note: str = ""
+
+    # 命中的业务小模块（query_type）。只用于统计与日志，不参与执行。
+    query_type: str = ""

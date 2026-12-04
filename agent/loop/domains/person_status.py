@@ -17,7 +17,7 @@ from agent.intent.slots import extract_person_status_slots
 from ..govern import govern
 from ..registry import DomainSpec
 from ..runtime import McpToolbox
-from ..types import DomainPlan, ToolOutcome, ToolSpec, tool_schema
+from ..types import DomainPlan, ToolOutcome, ToolSpec, ToolTimeoutError, tool_schema
 
 logger = logging.getLogger(__name__)
 
@@ -202,8 +202,18 @@ def route_plan(query: str) -> DomainPlan:
     slots = extract_person_status_slots(query)
     query_type = slots.get("query_type") or "count"
     if query_type not in JAVA_TOOL_MAP:
-        return DomainPlan(tool="", note=f"query_type={query_type} 后端暂未接入")
-    return DomainPlan(tool="person_status__query", args={"query": query})
+        return DomainPlan(
+            tool="", note=f"query_type={query_type} 后端暂未接入", query_type=query_type
+        )
+    return DomainPlan(
+        tool="person_status__query", args={"query": query}, query_type=query_type
+    )
+
+
+def _query_type_of(args: dict) -> str:
+    """埋点用：与 execute 采用同一套子类型解析。"""
+    slots = extract_person_status_slots(str(args.get("query") or ""))
+    return slots.get("query_type") or "count"
 
 
 def build_domain(toolbox: McpToolbox) -> DomainSpec:
@@ -230,6 +240,11 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
                 args["type"] = flow_type
         try:
             raw = await toolbox.call(SERVER, tool_name, args)
+        except ToolTimeoutError as exc:
+            logger.warning(f"[loop] 人员态势查询超时（{tool_name}）：{exc}")
+            return ToolOutcome(
+                f"人员态势查询失败：{exc}", is_error=True, timed_out=True
+            )
         except Exception as exc:
             logger.warning(f"[loop] 人员态势查询失败（{tool_name}）：{exc}")
             return ToolOutcome(f"人员态势查询失败：{exc}", is_error=True)
@@ -258,6 +273,8 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
                 ),
                 parameters=tool_schema(_QUERY_PARAM, ["query"]),
                 execute=person_status,
+                domain="person_status",
+                query_type_of=_query_type_of,
             )
         ],
         # 自检 / 发现去重用：这个域会打到哪些 MCP 工具（去重保序）
