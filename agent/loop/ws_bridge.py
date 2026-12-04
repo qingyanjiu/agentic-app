@@ -1,16 +1,44 @@
-"""Loop 链路的 WebSocket 桥接。
+"""Loop 链路的 WebSocket 桥接：把 ChatPipeline 的结果翻译成前端认识的事件。
 
-把 ChatPipeline 的结果转成现有前端认识的事件格式：
+## 事件协议（前端只认这一套）
 
-    流式增量  → {"event": "custom", "data": {"type": "answer_delta", "content": "..."}}
-    追问      → {"event": "custom", "data": {"type": "ask", "content": "...", "missing": [...]}}
-    最终回答  → {"event": "custom", "data": {"type": "answer", "content": "..."}}
-    结束      → {"status": "done"}
-    错误      → {"event": "custom", "data": {"type": "error", "content": "..."}}
+    data.type    触发时机                            关键字段
+    ---------------------------------------------------------------------------
+    answer       模型流式增量 / 最终完整回答（兜底）   content
+    tool         工具开始执行                          name
+    list         结构化清单（设备列表这类）            kind / title / items / total
+    ask          缺参数追问                            question（不是 content）
+    error        本轮失败                              content
+    （无 data）   收尾                                 status=done / level / escalated
+                                                      / domain / query_type
 
-设计约束：
-- 任何异常都向上抛，由 app.py 捕获后回落旧链路；
-- 返回 False 表示"本模块没接管"（例如场景控制 handoff），调用方继续走旧流程。
+**流式和最终回答都用 `answer`，没有单独的 `answer_delta`。** 前端对 `answer` 是
+「追加」语义，所以最后一段必须发出去：一个字符都没流出去时（L2 关流式、模型直接
+给结论）靠 `streamed_chars == 0` 兜底补发完整文本；`aborted`（用户点停止）也走
+`answer`，把已生成的部分交出去。
+
+`list` 有两个来源：L2 在工具执行时就发（`entities` 事件），L1 直出在这里补发
+（`result.entities`）。两者互斥，不会重复。
+
+## 除翻译之外还管四件事
+
+- **会话池**：`user_id:session_id` → Session，进程内存，空闲 `SESSION_TTL` 秒回收
+  （默认 1800，与场景追问态共用 `SESSION_TTL_SECONDS`；追问/指代常跨好几分钟，
+  5 分钟太短，用户回来就失忆）；
+- **历史落盘/还原**：内存会话为空时从 `chat_history.db` 补一次（重启后第一轮、
+  或被 TTL 回收又回来）。sqlite 是同步 IO，走 `asyncio.to_thread` 不占事件循环；
+- **停止按钮**：每个会话挂一个 `asyncio.Event`，`request_stop()` 置位，`finally`
+  里一定摘掉，否则停止信号会打到已结束的轮次上；
+- **管线单例**：`ChatPipeline` + `AsyncOpenAI` client 全局建一次（复用连接池），
+  `build_pipeline` 里套 `UsageTrackingClient` 做 token 埋点；`reset_pipeline()`
+  给配置中心重建 LLM 时用。
+
+## 设计约束
+
+- 任何异常都向上抛，不在这里吞 —— 兜底策略属于上层（本分支没有旧链路，app.py
+  落到一句话话术）；
+- 返回 False 表示「本模块没接管」，当前只有场景控制 `handoff` 一种，调用方继续
+  往下走场景通道。
 """
 from __future__ import annotations
 
