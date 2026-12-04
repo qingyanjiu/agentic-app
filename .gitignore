@@ -18,6 +18,7 @@ __pycache__/
 dist/
 build/
 .pytest_cache/
+.ruff_cache/
 *.egg
 .python-version
 
@@ -29,8 +30,9 @@ key.sh
 *.pem
 global_config.json
 
-# --- 日志 ---
+# --- 日志（logs/ 下是按天切的对话日志，属运行时数据，不进仓库）---
 *.log
+logs/
 
 # --- 数据 / 数据库 ---
 *.csv
@@ -43,14 +45,22 @@ chat_history.db*
 memory_store.json
 memory_store.db
 
-# --- 生成物（报告、图片等）---
+# --- 生成物（报告、文档、图片）---
 *.docx
+*.doc
+*.pdf
 *.xls
+*.xlsx
+*.ppt
+*.pptx
 *.png
 *.jpg
 *.jpeg
 *.gif
+# 生成物目录：报告导出、调试导出、用户上传
 reports/
+exports/
+uploads/
 # 打包产物（scripts/pack.sh 生成 agentic-app-src-<时间>.zip）
 *.zip
 
