@@ -13,16 +13,22 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 # ---- .env 支持（可选）----
 # 仓库里只放 .env.example；真实 .env 被 .gitignore 忽略。
-# override=False：已经在环境里的变量（compose / systemd / shell）优先，
-# .env 只补缺。没装 python-dotenv 也能跑，纯靠系统环境变量。
+# 加载规则：**非空的环境变量优先**，.env 只补缺位。
+# 注意"空串也算未设置"：docker-compose 的 ${VAR:-} 在宿主机没配时会注入空串，
+# 若按"键存在即已设置"处理，代码目录 .env 里的值就再也进不来——ADMIN_API_TOKEN
+# 曾因此静默失效（后端读到空串，鉴权那层被当成"未启用"直接跳过）。
+# 没装 python-dotenv 也能跑，纯靠系统环境变量。
 try:
-    from dotenv import load_dotenv
+    from dotenv import dotenv_values
 except ImportError:  # pragma: no cover
-    load_dotenv = None
+    dotenv_values = None
 
-if load_dotenv is not None:
+if dotenv_values is not None:
     _ENV_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
-    load_dotenv(_ENV_FILE, override=False)
+    if os.path.exists(_ENV_FILE):
+        for _name, _value in dotenv_values(_ENV_FILE).items():
+            if _value is not None and not os.environ.get(_name):
+                os.environ[_name] = _value
 from typing import Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
