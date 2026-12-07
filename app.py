@@ -71,6 +71,10 @@ from utils.connection_manager import (
     start_sampler,
     stop_sampler,
 )
+from utils.topology_probe import (
+    start_sampler as start_topology_sampler,
+    stop_sampler as stop_topology_sampler,
+)
 from admin_api import router as admin_api_router
 
 # docker开发环境
@@ -375,6 +379,20 @@ async def startup():
         start_sampler()
     except Exception as exc:  # 采样起不来不影响对话
         logger.warning(f"[startup] 连接采样初始化失败（忽略）: {exc}")
+
+    # 逐跳探活：建表 + 清理过期样本 + 起后台探测。
+    # 只写统计表，不改任何对话链路；探测失败也不会影响服务启动。
+    try:
+        from memory.topology_store import (
+            ensure_table as ensure_topology_table,
+            cleanup as cleanup_topology_samples,
+        )
+
+        ensure_topology_table()
+        cleanup_topology_samples()
+        start_topology_sampler()
+    except Exception as exc:  # 探活起不来不影响对话
+        logger.warning(f"[startup] 逐跳探活初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
     from agent.intent import get_classifier
     await get_classifier()
@@ -421,6 +439,7 @@ async def shutdown():
     """进程退出时释放场景 MCP 直连的 HTTP 会话（全局单例，不能按连接关闭）"""
     global _scene_client, _scene_graph
     stop_sampler()
+    stop_topology_sampler()
     if _scene_client is not None:
         try:
             await _scene_client.aclose()
