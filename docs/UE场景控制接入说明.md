@@ -296,16 +296,16 @@ MCP 按姓名查该人在**所有楼层**的抓拍点位，一次性下发；切
 | `track[].deviceId` | 抓拍设备编号，当作 UE actor 的 tag，用于 `GetActorInfoByTags` 查坐标 |
 | `track[].time` | 抓拍时间 `HH:mm:ss` |
 | `track[].name` | 抓拍点位名称 |
-| `track[].spaceId` | 楼层空间 id，用于前端按楼层分组 |
+| `track[].spaceId` | 楼层空间 id，作为 `/pathFinder/findPath` 的 `spaceId` |
 | `track[].spaceName` | 楼层名（`F3` / `B1F`），前端换算楼层号 |
 
 **前端执行约定**（已实现，见 `tf_park_ue/src/utils/uePlayer/sceneExecutor.ts`）：
 
 1. 按 `spaceId` 分组，Map 保持插入顺序 = 轨迹经过楼层的顺序；
 2. 逐层处理：`spaceName` 换算楼层（`F3→3`、`B1F→-1`）→ `showFloor(floor, "科研办公楼", false)`
-   → `GetActorInfoByTags` 用 `deviceId` 取 `{x, y}` → 按 `track` 顺序直连、每点补 `z`
-   → `ShowPath{points:[{x,y,z}], color:"#FFAA00", width:0.75, light:0.8, opacity:0.3}`。
-   不再调用 `/pathFinder/findPath` —— 抓拍点本身就是路径采样点，直连即可；
+   → `GetActorInfoByTags` 取 `{x, y}` → `POST /pathFinder/findPath`
+   `{engineType:"UE", spaceId, coordList}` → `ShowPath{points:[{x,y,z}], color:"#FFAA00",
+   width:0.75, light:0.8, opacity:0.3}`；
 3. `z` 取楼层高度：`B1F=-233, F1=330, F2=925, F3=1420, F4=1965, F5=2395, F6=2820,
    F7=3260, F8=3670, F9=4133, F10=4571`（不在表里的楼层按 0）；
 4. 楼层之间停 1.2 秒形成逐层回放，最后一层保持显示；
@@ -317,6 +317,7 @@ MCP 按姓名查该人在**所有楼层**的抓拍点位，一次性下发；切
 |---|---|
 | 成功下发 | `state = "dispatched"` |
 | 点位查不到坐标 | `error = "TRACK_POINTS_NOT_FOUND"` |
+| 寻路失败 | `error = "FIND_PATH_FAILED"` |
 | 缺 `track` | `error = "BAD_PARAM:track"` |
 
 > UE 不回执 `ShowPath` 是否真正渲染，`dispatched` 只代表动作帧已送到页面。
