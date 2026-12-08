@@ -749,7 +749,15 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
         person_track = re.search(r"([\u4e00-\u9fa5]{2,4})\s*的\s*(?:人员)?轨迹", q)
     if person_track and "访客" not in q:
         name = person_track.group(1).strip()
-        if name in {"人员", "访客", "这个", "那个", "他", "她", "谁"}:
+        # 「展示张三今天的轨迹」会把「张三今天」整段抠出来。时间词不是人名的
+        # 一部分，不剥掉后端就按「张三今天」查 —— 匹配不上，会随机返回别人的轨迹。
+        name = re.sub(
+            r"(今天|今日|昨天|昨日|前天|当天|上午|下午|中午|早上|晚上|夜里|凌晨|"
+            r"本周|这周|上周|最近|近几天|刚才).*$",
+            "",
+            name,
+        ).strip()
+        if not name or name in {"人员", "访客", "这个", "那个", "他", "她", "谁"}:
             return {"need_clarify": True,
                     "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
         # sidecar 没提供这个工具时不下发（否则 call_tool 报 unknown tool）

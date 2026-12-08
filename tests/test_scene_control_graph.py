@@ -273,6 +273,32 @@ def test_rule_person_track_without_verb():
     assert args == {"name": "张三"}
 
 
+def test_rule_person_track_strips_time_word():
+    """「展示张三今天的轨迹」人名是张三 —— 时间词不是人名的一部分。
+
+    不剥掉的话后端会按「张三今天」去查，匹配不上就随机返回别人的轨迹。
+    """
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("展示张三今天的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_only_time_asks():
+    """「今天的轨迹」剥完没名字了，要追问而不是拿空名字去查。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("今天的轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
+
 def test_rule_bare_track_asks_not_device():
     """裸「轨迹」追问是谁的轨迹，不能当成设备名去查台账。"""
     client = FakeSceneClient()
