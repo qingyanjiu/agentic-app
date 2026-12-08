@@ -79,6 +79,22 @@ SCENE_TOOLS = [
         "description": "查询场景当前状态",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "scene_show_person_track",
+        "description": "查询指定人员的轨迹：返回该人在所有楼层的抓拍点位，并下发到场景页",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "description": "要查询轨迹的人员姓名，如 张三"},
+            },
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "scene_show_visitor_track",
+        "description": "展示访客轨迹",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -206,6 +222,39 @@ def test_rule_fallback_reset_view():
     run(graph.ainvoke(_input("把视角复位")))
 
     assert _action_calls(client)[0][0] == "scene_reset_view"
+
+
+def test_rule_fallback_person_track():
+    """「画一下张三的轨迹」→ scene_show_person_track，人名从原话抠出来。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("画一下张三的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_without_name_asks():
+    """没人名时追问，不能退化成访客轨迹（那是访客统计，不是某个人的路径）。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("看人员轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
+
+def test_rule_visitor_track_not_stolen_by_person_track():
+    """「访客轨迹」仍走 scene_show_visitor_track，不被人员轨迹规则抢走。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("显示访客轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_show_visitor_track"
 
 
 def test_multi_step_floor_command_asks_instead_of_dispatch():

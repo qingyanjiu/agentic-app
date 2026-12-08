@@ -34,6 +34,7 @@ _TOOL_LABELS = {
     "scene_close_detail": "关闭详情",
     "scene_reset_all": "全部重置",
     "scene_show_visitor_track": "访客轨迹",
+    "scene_show_person_track": "人员轨迹",
     "scene_show_camera": "监控画面",
     "scene_show_inspection": "巡检展示",
     "scene_show_meeting_rooms": "会议室展示",
@@ -63,6 +64,7 @@ _ARG_LABELS = {
     "floorNum": "楼层",
     "env_time": "时间",
     "env_weather": "天气",
+    "name": "人员姓名",
 }
 
 # 破坏性动作：即使 sidecar 已放行，回答里也要提示"改变了现场状态"
@@ -80,6 +82,7 @@ _FAST_PATH_TOOLS = {
     "scene_reset_all",
     "scene_set_env",
     "scene_show_visitor_track",
+    "scene_show_person_track",
     "scene_show_inspection",
     "scene_show_meeting_rooms",
     "scene_show_dining",
@@ -274,6 +277,7 @@ _SCENE_ACTION_TEXT = {
     "scene_close_detail": "关闭详情",
     "scene_reset_all": "清场并回到整栋楼",
     "scene_show_visitor_track": "展示访客轨迹",
+    "scene_show_person_track": "绘制人员轨迹",
     "scene_show_camera": "打开监控画面",
     "scene_show_inspection": "展示巡检路线",
     "scene_show_meeting_rooms": "展示会议室",
@@ -717,6 +721,25 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
         return {"tool": "scene_show_device_category",
                 "arguments": _args(category=category)}
 
+    # 人员轨迹：参数只有人名，规则能抠出来就直发；抠不到就追问，
+    # 不能退化成 scene_show_visitor_track（那是访客统计，不是某个人的路径）。
+    person_track = re.search(
+        r"(?:画|绘制|回放|展示|显示|打开|调出|查看|看看|看一下|看下|看)"
+        r"\s*(?:一下|下)?\s*([\u4e00-\u9fa5]{2,4}?)\s*(?:的)?\s*(?:人员)?轨迹",
+        q,
+    )
+    if person_track and "访客" not in q:
+        name = person_track.group(1).strip()
+        if name in {"人员", "访客", "这个", "那个", "他", "她", "谁"}:
+            return {"need_clarify": True,
+                    "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
+        # sidecar 没提供这个工具时不下发（否则 call_tool 报 unknown tool）
+        if "scene_show_person_track" in tool_map:
+            return {"tool": "scene_show_person_track", "arguments": {"name": name}}
+        return None
+    if re.search(r"人员轨迹|轨迹回放", q) and "访客" not in q:
+        return {"need_clarify": True,
+                "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
     if "访客" in q:
         return {"tool": "scene_show_visitor_track", "arguments": _args()}
     if re.search(r"监控|摄像头", q):

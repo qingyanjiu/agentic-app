@@ -241,7 +241,7 @@ query_vec
 
 ## 4. 能说哪些指令
 
-20 个工具由 sidecar 的 `tools/list` 动态提供给 LLM，措辞不限；下面只是常见说法。
+21 个工具由 sidecar 的 `tools/list` 动态提供给 LLM，措辞不限；下面只是常见说法。
 （`llm=None` 时走规则兜底，支持的说法会窄一些。）
 
 | 想做什么 | 示例说法 | 工具 |
@@ -251,6 +251,7 @@ query_vec
 | 关详情 | 关闭弹窗 | `scene_close_detail` |
 | 清场 | 把刚才打开的都关掉 | `scene_reset_all` |
 | 访客 | 看一下 A 栋的访客轨迹 | `scene_show_visitor_track` |
+| 人员轨迹 | 画一下张三的轨迹 / 展示李四的人员轨迹 | `scene_show_person_track`（需要 name；抠不到人名会追问） |
 | 监控 | 看 CY-HIK-JK-001 的监控 | `scene_show_camera`（需要 tag） |
 | 巡检展示 | 显示三楼巡检路线 | `scene_show_inspection` |
 | 会议室 / 食堂 | 显示三楼的会议室 / 食堂位置 | `scene_show_meeting_rooms` / `scene_show_dining` |
