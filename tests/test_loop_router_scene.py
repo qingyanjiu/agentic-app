@@ -227,3 +227,27 @@ def test_open_monitor_with_direction_word_still_scene():
     assert plan.level == "L0"
     assert plan.domain == "scene"
     assert plan.reason == "scene_monitor"
+
+
+def test_query_verb_with_track_goes_scene_not_business():
+    """「查看张三的轨迹」带查询动词，仍要走场景。
+
+    线上现象：这句被 _QUERY_VERB_DATA 判成业务，person_status 的 trace
+    又没有 MCP 工具（route_plan 返回空 tool），最后掉进 L2 让模型答
+    「没有这个功能」；模型不可用时直接 APIConnectionError。
+    人员轨迹只有场景能画，所以「轨迹」不能当数据词。
+    """
+    for query in ["查看张三的轨迹", "查询张三的轨迹", "查一下李四今天的轨迹"]:
+        plan = asyncio.run(_router("person_status", 0.70, 0.30).route(query))
+
+        assert plan is not None, query
+        assert plan.level == "L0", query
+        assert plan.domain == "scene", query
+
+
+def test_data_word_still_business():
+    """去掉「轨迹」不能把其他数据词一起放宽：「查看三楼监控数据」仍是业务。"""
+    plan = asyncio.run(_router("device_status", 0.72, 0.30).route("查看三楼监控数据"))
+
+    # 业务问法不该被判成 L0 场景指令
+    assert plan is None or plan.level != "L0"
