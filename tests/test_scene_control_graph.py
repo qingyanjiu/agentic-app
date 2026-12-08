@@ -256,6 +256,28 @@ def test_rule_visitor_track_not_stolen_by_person_track():
 
     assert _action_calls(client)[0][0] == "scene_show_visitor_track"
 
+def test_rule_person_track_without_verb():
+    """「张三的轨迹」不带动词也要直发，不能等 LLM（掉 L2 只会说没这个功能）。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("张三的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_bare_track_asks_not_device():
+    """裸「轨迹」追问是谁的轨迹，不能当成设备名去查台账。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
 
 def test_multi_step_floor_command_asks_instead_of_dispatch():
     """UE-FAIL-002：多步/巡游类楼层指令不能被降级成单层下发。"""

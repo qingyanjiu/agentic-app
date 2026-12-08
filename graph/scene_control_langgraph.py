@@ -723,11 +723,16 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
 
     # 人员轨迹：参数只有人名，规则能抠出来就直发；抠不到就追问，
     # 不能退化成 scene_show_visitor_track（那是访客统计，不是某个人的路径）。
+    # 带动词：「画一下张三的轨迹」「看张三的轨迹」
     person_track = re.search(
         r"(?:画|绘制|回放|展示|显示|打开|调出|查看|看看|看一下|看下|看)"
         r"\s*(?:一下|下)?\s*([\u4e00-\u9fa5]{2,4}?)\s*(?:的)?\s*(?:人员)?轨迹",
         q,
     )
+    # 不带动词：「张三的轨迹」「张三的轨迹、」。必须要求「的」，
+    # 否则「张三昨天轨迹」会被抠成「张三昨天」这个不存在的名字。
+    if not person_track:
+        person_track = re.search(r"([\u4e00-\u9fa5]{2,4})\s*的\s*(?:人员)?轨迹", q)
     if person_track and "访客" not in q:
         name = person_track.group(1).strip()
         if name in {"人员", "访客", "这个", "那个", "他", "她", "谁"}:
@@ -737,7 +742,9 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
         if "scene_show_person_track" in tool_map:
             return {"tool": "scene_show_person_track", "arguments": {"name": name}}
         return None
-    if re.search(r"人员轨迹|轨迹回放", q) and "访客" not in q:
+    # 抠不出人名的「轨迹」也要追问，不能落到后面的设备规则上
+    # （「轨迹」曾被当成设备名去查台账，回的是「要看哪台设备」）。
+    if re.search(r"轨迹|行踪", q) and "访客" not in q:
         return {"need_clarify": True,
                 "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
     if "访客" in q:
