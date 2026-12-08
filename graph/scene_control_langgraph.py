@@ -33,6 +33,7 @@ _TOOL_LABELS = {
     "scene_recover_view": "恢复视角",
     "scene_close_detail": "关闭详情",
     "scene_reset_all": "全部重置",
+    "scene_close_track": "关闭轨迹",
     "scene_show_visitor_track": "访客轨迹",
     "scene_show_person_track": "人员轨迹",
     "scene_show_camera": "监控画面",
@@ -80,6 +81,7 @@ _FAST_PATH_TOOLS = {
     "scene_recover_view",
     "scene_close_detail",
     "scene_reset_all",
+    "scene_close_track",
     "scene_set_env",
     "scene_show_visitor_track",
     "scene_show_person_track",
@@ -276,6 +278,7 @@ _SCENE_ACTION_TEXT = {
     "scene_recover_view": "恢复上一个视角",
     "scene_close_detail": "关闭详情",
     "scene_reset_all": "清场并回到整栋楼",
+    "scene_close_track": "关闭轨迹并回到整栋楼",
     "scene_show_visitor_track": "展示访客轨迹",
     "scene_show_person_track": "绘制人员轨迹",
     "scene_show_camera": "打开监控画面",
@@ -675,6 +678,17 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
         return {"tool": "scene_recover_view", "arguments": {}}
     if re.search(r"关闭弹窗|关掉弹窗|退出详情|关闭详情", q):
         return {"tool": "scene_close_detail", "arguments": {}}
+    # 关闭轨迹要排在「清场」和「人员轨迹」之前：
+    #   「把轨迹全部关掉」含「全部关掉」，先判清场就成了 scene_reset_all；
+    #   「关闭张三的轨迹」还能匹配到人名 + 轨迹，先画后关就前后颠倒了。
+    # 顺序也决定语义：用户先看到轨迹、再说关掉，要的是清轨迹不是重画。
+    if re.search(
+        r"(?:关闭|关掉|关了|清掉|清除|清空|收起|隐藏|不看|退出|删掉|删除)"
+        r".{0,6}?(?:轨迹|路线|路径)"
+        r"|(?:轨迹|路线|路径).{0,6}?(?:关闭|关掉|清掉|清除|收起|隐藏|不看|退出|删掉|删除)",
+        q,
+    ):
+        return {"tool": "scene_close_track", "arguments": {}}
     if re.search(r"清场|全部关掉|都关掉|回到初始状态", q):
         return {"tool": "scene_reset_all", "arguments": {}}
 

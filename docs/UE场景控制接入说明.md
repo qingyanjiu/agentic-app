@@ -252,6 +252,7 @@ query_vec
 | 清场 | 把刚才打开的都关掉 | `scene_reset_all` |
 | 访客 | 看一下 A 栋的访客轨迹 | `scene_show_visitor_track` |
 | 人员轨迹 | 画一下张三的轨迹 / 展示李四的人员轨迹 | `scene_show_person_track`（需要 name；抠不到人名会追问） |
+| 关闭轨迹 | 关闭轨迹 / 把轨迹全部关掉 / 不看轨迹了 | `scene_close_track`（删路径 + 收起列表 + 回整栋楼） |
 | 监控 | 看 CY-HIK-JK-001 的监控 | `scene_show_camera`（需要 tag） |
 | 巡检展示 | 显示三楼巡检路线 | `scene_show_inspection` |
 | 会议室 / 食堂 | 显示三楼的会议室 / 食堂位置 | `scene_show_meeting_rooms` / `scene_show_dining` |

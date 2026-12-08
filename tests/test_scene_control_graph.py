@@ -95,6 +95,11 @@ SCENE_TOOLS = [
         "description": "展示访客轨迹",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "scene_close_track",
+        "description": "关闭人员轨迹并回到整栋楼",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -278,6 +283,35 @@ def test_rule_bare_track_asks_not_device():
     assert _action_calls(client) == []
     assert "谁的轨迹" in asks_of(final)[0]["question"]
 
+
+def test_rule_close_track():
+    """「关闭轨迹」→ scene_close_track：清轨迹并回整栋楼。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("关闭轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"
+
+
+def test_rule_close_track_not_stolen_by_reset_all():
+    """「把轨迹全部关掉」含「全部关掉」，仍应是关轨迹，不能降级成清场。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("把轨迹全部关掉")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"
+
+
+def test_rule_close_track_not_stolen_by_show_track():
+    """「关闭张三的轨迹」能被人员轨迹规则匹配到人名，但语义是关，不能画起来。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("关闭张三的轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"
 
 def test_multi_step_floor_command_asks_instead_of_dispatch():
     """UE-FAIL-002：多步/巡游类楼层指令不能被降级成单层下发。"""
