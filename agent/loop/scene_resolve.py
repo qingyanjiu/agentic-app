@@ -86,6 +86,12 @@ _ENV_WORD = re.compile(
     r"天气|下雨|雨天|小雨|大雨|晴天|晴朗|下雪|小雪|大雪|雾天|大雾|阴天|台风"
 )
 
+# 人员/访客轨迹是场景绘制（scene_show_person_track / scene_show_visitor_track），
+# 不是设备名。漏了这条：「张三的轨迹」被当成设备名去查台账，回了
+# 「这个条件匹配到 579 台设备」+ 一串门禁。
+# 放在 _TYPE_WORD_RE 之后判断：「监控轨迹」这类仍按设备处理。
+_PERSON_TRACK_WORD = re.compile(r"轨迹|行踪")
+
 # 追问态出口话术：用户既没给序号、也没说出设备名 → 不再猜，直接放开追问。
 # 调用方（app.py）看到这句要清掉会话态，否则下一句还会被当成补答。
 ESCAPE_CLARIFY = (
@@ -172,6 +178,9 @@ def has_device_reference(query: str) -> bool:
     # 环境指令（时间/天气）交给 scene_set_env，不查台账。放在设备类型词之后：
     # 「打开晚上的监控」仍是设备诉求。
     if _ENV_WORD.search(text):
+        return False
+    # 人员/访客轨迹同样不是设备名，交给 scene_show_person_track 绘制。
+    if _PERSON_TRACK_WORD.search(text):
         return False
     residual = _STRIP_ACTION.sub("", text).strip(" 的，,。：:")
     # 范围词（整栋楼/全楼层）与场景视角词（视角/画面/镜头…）都不是设备名。

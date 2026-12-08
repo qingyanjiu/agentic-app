@@ -388,6 +388,30 @@ def test_env_commands_are_not_device_references():
     # 设备类型词优先：「打开晚上的监控」仍然要解析设备
     assert has_device_reference("打开晚上的监控") is True
 
+
+def test_person_track_is_not_a_device_reference():
+    """线上事故：「张三的轨迹」被当成设备名去查台账，回了
+    「这个条件匹配到 579 台设备（先列出前 12 台）」+ 一串门禁。
+
+    轨迹是 scene_show_person_track 的活（参数只有人名），被设备解析
+    在进场景图之前劫走了 —— 与「恢复视角」「时间切到晚上」同一类。
+    """
+    from agent.loop.scene_resolve import has_device_reference
+    from graph.scene_control_langgraph import _rule_based_plan
+
+    for query in ["张三的轨迹", "张三的轨迹、", "轨迹", "人员轨迹", "看张三的轨迹"]:
+        assert has_device_reference(query) is False, query
+
+    # 反例：句子里有设备类型词时仍要解析设备
+    assert has_device_reference("监控轨迹") is True
+
+    # 场景图要能直接落到工具，别等 LLM
+    tool_map = {"scene_show_person_track": {"name": "scene_show_person_track"}}
+    assert _rule_based_plan("张三的轨迹", tool_map) == {
+        "tool": "scene_show_person_track",
+        "arguments": {"name": "张三"},
+    }
+
 def test_floor_only_request_lists_whole_floor(monkeypatch):
     """「打开7F监控」是看整层，不是选一台：把该层全部点位列出来，别只说 6 台。"""
     from agent.loop.scene_resolve import clarify_entities, clarify_headline
