@@ -1,4 +1,6 @@
+import ast
 import json
+import re
 import time
 from langchain.messages import AnyMessage
 from langchain_classic.schema import AIMessage, HumanMessage
@@ -52,6 +54,73 @@ class MyState(TypedDict, total=False):
     eval_decision: str
     final_answer: Dict[str, Any]
     image_content: Optional[Any]
+    # 意图识别连续两次都拿不到合法 JSON：不再让整轮抛异常，走友好兜底节点
+    parse_failed: bool
+
+
+# 模型常见的「像 JSON 但不是 JSON」：全角标点、单引号、尾逗号、代码围栏。
+# 这里只替换结构标点；全角逗号/冒号即使落在字符串里也只是文本内容，
+# 不会破坏 JSON。
+_FULLWIDTH_JSON_TRANS = str.maketrans({
+    "，": ",", "：": ":", "；": ",",
+    "［": "[", "］": "]", "｛": "{", "｝": "}",
+})
+
+
+def _extract_json_candidate(text: str) -> str:
+    """去掉代码围栏并抠出第一个完整的 {...}；没有花括号时原样返回"""
+    text = (text or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        return text[start:end + 1]
+    return text
+
+
+def _normalize_json_punctuation(text: str) -> str:
+    """把模型输出里常见的非标准标点收敛成合法 JSON"""
+    t = text.translate(_FULLWIDTH_JSON_TRANS)
+    # 中文引号当字符串定界符：只处理「: “xxx”」这种值的位置
+    t = re.sub(r'([:,\[\{]\s*)“([^“”]*)”', r'\1"\2"', t)
+    # 整段都是 Python 字面量风格（单引号）时统一换成双引号；
+    # 已经用了双引号时只处理模板里出现的空字符串 ''
+    if '"' not in t and "'" in t:
+        t = t.replace("'", '"')
+    else:
+        t = t.replace("''", '""')
+    # 去掉对象/数组末尾多余逗号
+    t = re.sub(r",\s*([}\]])", r"\1", t)
+    return t
+
+
+def _parse_intent_json(raw: Any) -> Optional[dict]:
+    """尽力把模型输出解析成 dict；解析不了返回 None。
+
+    先严格 json.loads，失败后做标点归一化再解析，最后用 ast.literal_eval
+    兜住单引号/尾逗号这类 Python 字面量写法。
+    """
+    if isinstance(raw, dict):
+        return raw
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    candidate = _extract_json_candidate(text)
+    for part in (candidate, _normalize_json_punctuation(candidate)):
+        try:
+            data = json.loads(part)
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+        try:
+            data = ast.literal_eval(part)
+            if isinstance(data, dict):
+                return data
+        except (ValueError, SyntaxError):
+            pass
+    return None
 
 class InfoDoubleCheckPipeline:
     '''
@@ -156,9 +225,40 @@ class InfoDoubleCheckPipeline:
         }
         ## 调用判断用户输入问题调用工具的关键词是否完整的agent，
         result = self.get_intent_and_select_tools_agent.invoke(inputs)
-        result = json.loads(result.get('text', '{}'))#result.get('text', {}) - 获取文本内容,json.loads(...) - JSON解析
+        raw_text = result.get('text', '') if isinstance(result, dict) else str(result)
+        parsed = _parse_intent_json(raw_text)
+        if parsed is None:
+            # 模型偶尔会输出全角标点/单引号/解释文字。先用纠错话术重试一次，
+            # 仍然失败则走友好兜底，不能把 JSONDecodeError 抛出去打断整轮对话。
+            logging.warning(f"意图识别返回不是合法 JSON，重试一次: {raw_text[:500]}")
+            retry_inputs = dict(inputs)
+            retry_inputs["input"] = (
+                f"{query}\n\n"
+                "【格式纠正】上一次输出无法解析为 JSON。请重新只输出一个合法的 JSON 对象："
+                "必须使用英文半角逗号和双引号，禁止全角标点、单引号和 Markdown 代码块，"
+                "不要输出任何解释。"
+            )
+            try:
+                retry_result = self.get_intent_and_select_tools_agent.invoke(retry_inputs)
+                retry_text = (
+                    retry_result.get('text', '')
+                    if isinstance(retry_result, dict) else str(retry_result)
+                )
+                parsed = _parse_intent_json(retry_text)
+                raw_text = retry_text
+            except Exception as e:
+                logging.warning(f"意图识别重试调用失败: {e}")
+        if parsed is None:
+            logging.error(f"意图识别 JSON 解析失败（已重试）: {raw_text[:1000]}")
+            return {"parse_failed": True}
+        result = parsed
         # 3. 解析结果
         intent_get_result = result.get('intent_get_result', {})
+        # 模型偶尔把 intent_get_result 写成 JSON 字符串，再解开一层
+        if isinstance(intent_get_result, str):
+            inner = _parse_intent_json(intent_get_result)
+            if isinstance(inner, dict):
+                intent_get_result = inner
         if intent_get_result == '无法回答':
             output = {
                 "type": "intent_desc",
@@ -170,6 +270,9 @@ class InfoDoubleCheckPipeline:
             }      
             
         intent_desc = result.get('intent_desc', {})
+        # 既不是 dict 也不是「无法回答」的怪格式：按空结果处理，交给主 Agent 兜底
+        if not isinstance(intent_get_result, dict):
+            intent_get_result = {}
         if(intent_get_result):
             missing_params = intent_get_result.get("missing_params", [])
             params_got = intent_get_result.get("params_got", [])
@@ -382,8 +485,20 @@ MainAgent 回答: {agent_out}
         
         return {"final_answer": final_answer}
 
+    # @@@ 节点：意图识别连续失败时的友好兜底（不再让整轮崩掉）
+    def parse_failed_node(self, state: MyState, config: RunnableConfig,
+                          runtime: Runtime, writer: StreamWriter) -> MyState:
+        logging.error(f"意图识别失败，返回友好提示: query={state.get('query')!r}")
+        writer({
+            "type": "answer",
+            "content": "抱歉，我刚才没能理解这条指令，请换个说法再试一次。",
+        })
+        return {"parse_failed": False}
+
     # 边条件，参数不足时找用户提供，参数足够时直接执行主agent逻辑
     def should_ask_for_param(self, state: MyState) -> str:
+        if state.get("parse_failed"):
+            return "parse_failed"
         missing_params = state.get('missing_params', [])
         intent_get_result = state.get('intent_get_result', '')
         # 情况1：有缺失参数 → 去询问用户
@@ -420,7 +535,9 @@ MainAgent 回答: {agent_out}
         @@@@@@@ 定义节点
         '''
         self.flow_graph.add_node("IntentGet", self.intent_get_node)# 意图识别
-        
+
+        self.flow_graph.add_node("ParseFailed", self.parse_failed_node)# 意图 JSON 解析失败兜底
+
         self.flow_graph.add_node("AskForParam", self.ask_for_param_node)# 参数询问
 
         self.flow_graph.add_node("MainAgent", self.tool_agent_node)# 主执行
@@ -446,9 +563,11 @@ MainAgent 回答: {agent_out}
             self.should_ask_for_param,
             {
                 "ask_for_param": "AskForParam",# 需要参数 → 询问节点
-                "to_main_agent": "MainAgent" # 参数齐全 → 主执行节点
+                "to_main_agent": "MainAgent", # 参数齐全 → 主执行节点
+                "parse_failed": "ParseFailed" # 意图 JSON 解析失败 → 友好提示后结束
             }
         )
+        self.flow_graph.add_edge("ParseFailed", END)
         
         # @@@@@@@@@@@@@ 
         # 如果使用评估节点,agent节点到评估节点连线

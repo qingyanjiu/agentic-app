@@ -3,7 +3,9 @@
 大屏只画 5 跳：客户端 / sidecar / Agent / MCP / 业务平台。其中
 
 - 客户端由 tf_park_ue 前端上报（见 `admin_api/topology.py`）；
-- sidecar、Agent、MCP、业务平台由本模块探测。
+- sidecar、Agent、MCP 由本模块探测；
+- 业务平台优先用 mcp-sidecar 上报的真实调用样本（`source='sidecar'`），
+  `TOPOLOGY_PLATFORM_URL` 只是近 5 分钟没有真实流量时的合成兜底。
 
 sidecar 和 Agent 分开两跳：
 
@@ -117,7 +119,8 @@ async def _probe_agent() -> tuple[bool, int | None]:
     return False, None
 
 
-def _platform_url() -> str:
+def platform_url() -> str:
+    """业务平台合成探针地址；未配置时平台跳只认 sidecar 的真实调用样本。"""
     return _env("TOPOLOGY_PLATFORM_URL")
 
 
@@ -195,8 +198,14 @@ async def _tcp_probe(host: str, port: int) -> tuple[bool, int | None]:
 
 
 async def _probe_platform() -> tuple[bool, int | None, dict[str, Any]]:
-    """业务平台探测；失败原因写进 detail，方便在大屏接口里直接看。"""
-    url = _platform_url()
+    """业务平台的合成探针（兜底）。
+
+    平台跳的数据优先来自 sidecar 上报的真实业务调用样本（见
+    `admin_api/topology.py` 的 `POST /admin/api/platform-probe`）。只有配了
+    `TOPOLOGY_PLATFORM_URL` 且近 5 分钟没有任何真实调用时，大屏才回退到
+    这里写的 `source='server'` 样本。失败原因写进 detail，方便直接定位。
+    """
+    url = platform_url()
     if not url:
         return False, None, {"mode": "unconfigured"}
     started = time.perf_counter()

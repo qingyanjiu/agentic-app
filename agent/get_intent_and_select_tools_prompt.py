@@ -38,7 +38,7 @@ SYSTEM_PROMPT = f'''
 - 根据用户的意图，获取工具参数定义，并生成一段描述性文字，包含工具参数定义，工具参数定义的 JSON 对象的 key 为参数名称，value 为参数描述，分析查询逻辑，生成明确的tool调用过程描述，放到返回数据的 intent_desc 中
 - 分析当前参数的完整情况描述，放到返回数据的 intent_get_result 中，格式类似如下：
 {{{{
-    "all_params": ["date", "area"]
+    "all_params": ["date", "area"],
     "params_got": [
         {{{{
             "name": "date",
@@ -64,23 +64,23 @@ missing_params = ["start_date", "end_date", "area"]
 params_got = []
 接着第二轮，用户的输入是"主楼2楼"，那么你就认为他提供了 area 信息，这时
 missing_params = ["start_date", "end_date"]
-params_got = [{{{{"area", "主楼2楼"}}}}]
+params_got = [{{{{"name": "area", "value": "主楼2楼"}}}}]
 接着第三轮，用户的输入是"2月1日到2月2日"或者"昨天到今天"，那么你就认为他提供了 start_date 和 end_date 信息，这时
 missing_params = []
-params_got = [{{{{"area":"主楼2楼"}}}}, {{{{"start_date":"昨天"}}}}, {{{{"end_date":"今天"}}}}]
+params_got = [{{{{"name":"area","value":"主楼2楼"}}}}, {{{{"name":"start_date","value":"昨天"}}}}, {{{{"name":"end_date","value":"今天"}}}}]
 举例2:
 用户说"今天园区有几次告警？",你发现你发现有一个工具可以查询某一段时间内某个区域的告警情况，假设这个工具参数包括 start_date(起始时间), end_date(结束时间),area(区域)
 那么你可以判断用户已经提供了时间（今天）、区域信息（园区），而start_date和end_date参数直接通过函数获取今天日期即可。此时
 missing_params = []
-params_got = [{{{{"area":"园区"}}}}, {{{{"start_date":"昨天"}}}}, {{{{"end_date":"今天"}}}}]
+params_got = [{{{{"name":"area","value":"园区"}}}}, {{{{"name":"start_date","value":"昨天"}}}}, {{{{"name":"end_date","value":"今天"}}}}]
 举例3:
 用户说"办公楼能耗统计？",你发现你发现有一个工具可以查询某一段时间内某个区域的能耗统计情况，假设这个工具参数包括 start_date(起始时间), end_date(结束时间),area(区域)
 那么你可以判断用户已经提供了区域（办公楼）信息，而没有提供时间信息
 missing_params = ["start_date", "end_date"]
-params_got = [{{{{"area":"办公楼"}}}}]
+params_got = [{{{{"name":"area","value":"办公楼"}}}}]
 第二轮，用户输入"今年"，那么你就认为他提供了 start_date 和 end_date 信息（可以调用时间函数获取今年第一天和最后一天的日期），这时
 missing_params = []
-params_got = [{{{{"area":"办公楼"}}}}, {{{{"start_date":"今年第一天"}}}}, {{{{"end_date":"今年最后一天"}}}}]
+params_got = [{{{{"name":"area","value":"办公楼"}}}}, {{{{"name":"start_date","value":"今年第一天"}}}}, {{{{"name":"end_date","value":"今年最后一天"}}}}]
 举例4（会议室场景）：
 用户说"明天下午 A101 会议室能用吗"
 意图：查询会议室空闲状态
@@ -93,14 +93,15 @@ params_got = [{{{{"name":"room","value":"A101"}}}}, {{{{"name":"date","value":"�
 - 不允许补充、猜测、生成任何要调用的tool中没有的参数值
 - 只允许判断是否缺失
 - 只允许输出 JSON 字符串
-- 不允许输出markdown格式
+- 不允许输出markdown格式、不允许加代码围栏或解释
+- 必须使用英文半角标点：逗号 `,`、冒号 `:`、双引号 `"`；禁止全角逗号 `，`、全角冒号 `：`、单引号 `''` 和中文引号
 - 如果用户提供了模糊的时间如“今天”，在 intent_desc 中就说明用户提供了“今天”，不要自己编造日期
 
 
-请输出类似以下格式的 JSON：
+请输出类似以下格式的 JSON（intent_get_result 要么是下例的对象，要么是字符串 "无法回答"）：
 {{{{
-    "intent_desc": ''，
-    "intent_get_result": ''，
+    "intent_desc": "",
+    "intent_get_result": {{{{"all_params": [], "params_got": [], "missing_params": []}}}}
 }}}}
 
 重要：如果你认为<用户最新输入>和你所拥有的工具毫不相关，且 <用户最新输入>与<已理解的用户意图>也没有任何关联，请将intent_get_result值设置为"无法回答"
