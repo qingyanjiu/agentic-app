@@ -2,8 +2,8 @@
 
 数据来源两类：
 
-- `server`：agent 后台任务每 10 秒探测写入（agent / mcp / platform）；
-- `client`：tf_park_ue 页面每 10 秒上报写入（browser / nginx）。
+- `server`：agent 后台任务每 10 秒探测写入（sidecar / agent / mcp / platform）；
+- `client`：tf_park_ue 页面每 10 秒上报写入（client）。
 
 大屏的 `GET /admin/api/system/topology` 合并这张表：
 
@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 _CREATE_SQL = """
 CREATE TABLE IF NOT EXISTS t_topology_probe (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    hop TEXT NOT NULL,          -- browser / nginx / agent / mcp / platform
+    hop TEXT NOT NULL,          -- client / sidecar / agent / mcp / platform
     ok INTEGER NOT NULL DEFAULT 0,
     latency_ms INTEGER,         -- NULL = 未采到或失败
     source TEXT NOT NULL DEFAULT 'server',  -- server / client

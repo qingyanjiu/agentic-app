@@ -1,14 +1,17 @@
 """逐跳探活：agent 侧主动探测，默认每 10 秒一轮。
 
-大屏只画 5 跳：浏览器 / nginx / Agent / MCP / 业务平台。其中
+大屏只画 5 跳：客户端 / sidecar / Agent / MCP / 业务平台。其中
 
-- 浏览器、nginx 由 tf_park_ue 前端上报（见 `admin_api/topology.py`）；
-- Agent、MCP、业务平台由本模块探测。
+- 客户端由 tf_park_ue 前端上报（见 `admin_api/topology.py`）；
+- sidecar、Agent、MCP、业务平台由本模块探测。
 
-Agent 节点按「sidecar + FastAPI」合计：sidecar HTTP 探针的 RTT
-（默认取 `MCP_BASE_URL` 的 origin + `/`，可用 `TOPOLOGY_SIDECAR_URL` 覆盖）
-加上 agent `/admin/api/ping` 的 RTT。两者同机（回环/容器内网），所以这个和
-就是这一跳的真实处理开销；分段值写进 `detail`，以后要拆开画也有数据。
+sidecar 和 Agent 分开两跳：
+
+- sidecar：HTTP 探针 RTT（默认取 `MCP_BASE_URL` 的 origin + `/`，
+  可用 `TOPOLOGY_SIDECAR_URL` 覆盖）；
+- Agent：`/admin/api/ping` 的 RTT，端口自动识别。
+
+两跳各自写一行，大屏分别显示，不再把 sidecar 加进 Agent。
 
 所有探测失败只记 debug，不影响对话；写库失败同样静默。
 """
@@ -253,28 +256,20 @@ async def _sample_once() -> None:
     sidecar_ok, sidecar_ms = await _time_http(_sidecar_url())
     agent_ok, agent_ms = await _probe_agent()
 
-    # Agent 节点 = sidecar + FastAPI；任一段失败就不给总耗时，避免拿半截数字冒充
-    if sidecar_ok and agent_ok and sidecar_ms is not None and agent_ms is not None:
-        await _record(
-            hop="agent",
-            ok=True,
-            latency_ms=sidecar_ms + agent_ms,
-            source="server",
-            detail={"sidecar_ms": sidecar_ms, "agent_ms": agent_ms},
-        )
-    else:
-        await _record(
-            hop="agent",
-            ok=False,
-            latency_ms=None,
-            source="server",
-            detail={
-                "sidecar_ok": sidecar_ok,
-                "agent_ok": agent_ok,
-                "sidecar_ms": sidecar_ms,
-                "agent_ms": agent_ms,
-            },
-        )
+    await _record(
+        hop="sidecar",
+        ok=sidecar_ok,
+        latency_ms=sidecar_ms if sidecar_ok else None,
+        source="server",
+        detail={"url": _safe_url(_sidecar_url())},
+    )
+    await _record(
+        hop="agent",
+        ok=agent_ok,
+        latency_ms=agent_ms if agent_ok else None,
+        source="server",
+        detail={"url": _ping_url_ok} if _ping_url_ok else None,
+    )
 
     mcp_ok, mcp_ms, mode = await _probe_mcp()
     await _record(

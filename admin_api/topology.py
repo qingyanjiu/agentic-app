@@ -1,16 +1,16 @@
 """逐跳探活：客户端上报 + 大屏合并读取。
 
-大屏只画 5 跳：浏览器 / nginx / Agent / MCP / 业务平台。
+大屏只画 5 跳：客户端 / sidecar / Agent / MCP / 业务平台。
 
-- 浏览器、nginx 只有前端能测：tf_park_ue 每 10 秒打一次 `/admin/api/ping`
+- 客户端只有前端能测：tf_park_ue 每 10 秒打一次 `/admin/api/ping`
   （带 `cache: no-store`），用 `PerformanceResourceTiming` 和 `Server-Timing`
   取分段耗时，再 POST 到 `/admin/api/client-probe`；
-- Agent、MCP、业务平台由 `utils/topology_probe.py` 后台探测。
+- sidecar、Agent、MCP、业务平台由 `utils/topology_probe.py` 后台探测。
 
 三个端点：
 
     GET  /admin/api/ping             客户端探针目标，204 + Server-Timing
-    POST /admin/api/client-probe     浏览器上报，写 t_topology_probe
+    POST /admin/api/client-probe     客户端上报，写 t_topology_probe
     GET  /admin/api/system/topology  合并 5 跳，供大屏 10s 轮询
 
 鉴权：
@@ -130,7 +130,7 @@ def ping() -> Response:
     dependencies=[Depends(require_admin_token)],
 )
 async def client_probe(body: ClientProbe) -> Response:
-    """接收浏览器上报；按 client_id 限频，字段做范围校验后落库。"""
+    """接收客户端上报；按 client_id 限频，字段做范围校验后落库。"""
     client_id = (body.client_id or "").strip()[:64] or "anonymous"
     if _rate_limited(client_id):
         return Response(status_code=204)
@@ -159,26 +159,18 @@ async def client_probe(body: ClientProbe) -> Response:
         "upstream_ms": upstream_ms,
     }
 
-    # 浏览器段 = 总 TTFB − nginx 整段请求耗时（request_ms 已包含上游）
-    browser_ms = None
+    # 客户端段 = 总 TTFB − nginx 整段请求耗时（request_ms 已包含上游）。
+    # 大屏不再单列 nginx 节点：nginx 自身耗时只写进 detail，不单独落 hop。
+    client_ms = None
     if ttfb is not None:
-        browser_ms = max(0, ttfb - request_ms) if request_ms is not None else ttfb
+        client_ms = max(0, ttfb - request_ms) if request_ms is not None else ttfb
 
-    if browser_ms is not None:
+    if client_ms is not None:
         await asyncio.to_thread(
             record,
-            hop="browser",
+            hop="client",
             ok=True,
-            latency_ms=browser_ms,
-            source="client",
-            detail=detail,
-        )
-    if nginx_ms is not None:
-        await asyncio.to_thread(
-            record,
-            hop="nginx",
-            ok=True,
-            latency_ms=nginx_ms,
+            latency_ms=client_ms,
             source="client",
             detail=detail,
         )
@@ -191,11 +183,8 @@ async def system_topology() -> dict[str, Any]:
     interval = probe_interval()
     max_age = max(int(interval * 3), 30)
 
-    browser_rows = await asyncio.to_thread(
-        client_samples, "browser", CLIENT_WINDOW_MINUTES, CLIENT_SAMPLE_LIMIT
-    )
-    nginx_rows = await asyncio.to_thread(
-        client_samples, "nginx", CLIENT_WINDOW_MINUTES, CLIENT_SAMPLE_LIMIT
+    client_rows = await asyncio.to_thread(
+        client_samples, "client", CLIENT_WINDOW_MINUTES, CLIENT_SAMPLE_LIMIT
     )
 
     def _client_hop(hop: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
@@ -213,12 +202,9 @@ async def system_topology() -> dict[str, Any]:
             "detail": _parse_detail(rows[0].get("detail")) if rows else None,
         }
 
-    hops: list[dict[str, Any]] = [
-        _client_hop("browser", browser_rows),
-        _client_hop("nginx", nginx_rows),
-    ]
+    hops: list[dict[str, Any]] = [_client_hop("client", client_rows)]
 
-    for hop in ("agent", "mcp", "platform"):
+    for hop in ("sidecar", "agent", "mcp", "platform"):
         row = await asyncio.to_thread(latest_server, hop, max_age)
         ok = bool(row and row.get("ok"))
         latency = (
@@ -240,7 +226,7 @@ async def system_topology() -> dict[str, Any]:
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "interval_s": interval,
         "thresholds": {"ok": STATUS_OK_MS, "warn": STATUS_WARN_MS},
-        "client_samples_5m": len(browser_rows),
+        "client_samples_5m": len(client_rows),
         "hops": hops,
     }
     return {"code": 0, "data": data, "msg": "ok"}
