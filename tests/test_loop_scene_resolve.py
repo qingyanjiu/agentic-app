@@ -385,6 +385,18 @@ def test_env_commands_are_not_device_references():
         plan = _rule_based_plan(query, {})
         assert plan is not None and plan["tool"] == "scene_set_env", (query, plan)
 
+    # 天气枚举要全覆盖。线上「切到多云」漏在表外，被当成设备名查台账，
+    # 回了「这个条件匹配到 579 台设备」，下一轮变成「没听明白你要看哪台设备」。
+    for weather in [
+        "多云", "阵雨", "中雨", "大雨", "暴雨", "雷阵雨", "雨夹雪",
+        "中雪", "大雪", "暴雪", "雾天", "阴天",
+    ]:
+        query = f"切到{weather}"
+        assert has_device_reference(query) is False, query
+        plan = _rule_based_plan(query, {})
+        assert plan is not None and plan["tool"] == "scene_set_env", (query, plan)
+        assert plan["arguments"].get("env_weather"), (query, plan)
+
     # 设备类型词优先：「打开晚上的监控」仍然要解析设备
     assert has_device_reference("打开晚上的监控") is True
 

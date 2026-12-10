@@ -49,6 +49,23 @@ def test_device_detail_missing_param_is_reported():
     assert plan.missing == ["device_keyword"]
 
 
+def test_device_info_with_floor_is_list_not_detail():
+    """「3楼的设备信息呢」是整层清单，不能被「设备信息」误判成详情。
+
+    线上：这句话被连问两轮「哪台设备」，用户改口「查下3楼的」才出清单。
+    """
+    plan = DOMAIN_PLANNERS["device_query"]("3楼的设备信息呢")
+    assert plan.tool == "device_query__list"
+    assert plan.missing == []
+
+
+def test_device_info_with_demonstrative_still_detail():
+    """「这台设备的信息」有单台指向，仍是详情，并追问设备名。"""
+    plan = DOMAIN_PLANNERS["device_query"]("这台设备的信息")
+    assert plan.tool == "device_query__detail"
+    assert plan.missing == ["device_keyword"]
+
+
 def test_unknown_subtype_returns_empty_tool():
     """人态势的 location/trace 后端未接入，应返回空 tool（走 L2 或直接告知）。"""
     plan = DOMAIN_PLANNERS["person_status"]("张三现在在哪里")

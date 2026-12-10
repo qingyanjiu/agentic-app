@@ -397,6 +397,11 @@ class TestDeviceQuerySlots:
             ("MH-001的详情", "device_detail"),
             ("看下这台摄像头的具体信息", "device_detail"),
             ("设备名称是门禁001的详情", "device_detail"),
+            # 「设备信息」没有指向某台设备，是整层/全量清单问法；
+            # 判成详情会反问"哪台设备"，追问轮也解不开
+            ("3楼的设备信息呢", "device_list"),
+            ("3楼的设备信息", "device_list"),
+            ("这台设备的信息", "device_detail"),
         ],
     )
     def test_query_type(self, query, expected):

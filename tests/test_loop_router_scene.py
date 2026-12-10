@@ -67,6 +67,22 @@ def test_business_query_is_not_hijacked_by_scene_vector():
     assert plan is None or plan.level != "L0"
 
 
+def test_device_info_with_floor_routes_to_device_list():
+    """「3楼的设备信息呢」是设备查询，且是列表口径。
+
+    线上原句的场景分 0.6467（`scene_matched=True`），但句子里没有场景动作词，
+    带问句语气（呢）→ 业务；意图本身判对了（device_query 0.8003），错的是
+    设备域内部把「设备信息」当详情，导致连问两轮「哪台设备」。
+    """
+    plan = asyncio.run(_router("device_query", 0.8003, 0.6467).route("3楼的设备信息呢"))
+
+    assert plan is not None
+    assert plan.level == "L1"
+    assert plan.domain == "device_query"
+    assert plan.tool == "device_query__list"
+    assert plan.query_type == "device_query__list"
+
+
 def test_confident_business_domain_still_direct_connects(monkeypatch):
     from agent.loop import router as router_mod
 
