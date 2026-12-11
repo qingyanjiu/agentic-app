@@ -52,10 +52,12 @@ EXCLUDES=(
     "uploads/*"                  # 图片上传已移除；留规则防止日后又生成运行时目录
     "reports/*"                  # 报告下载已移除，同上
     # memory/ 里只有 session_state.py 和 chat_store.py 是代码；
-    # 对话历史落在项目根的 chat_history.db（SQLite），属于运行时数据
-    "chat_history.db*"
-    "memory_store.db"
-    "memory_store.json"
+    # 对话历史落在项目根的 chat_history.db（SQLite），属于运行时数据。
+    # 改成按后缀整体排除：以后新加库不用再改脚本，也避免把某台机器上的
+    # 坏库（database disk image is malformed）打进包里。
+    "*.db"
+    "*.db-*"                     # -wal / -shm / -journal 协调文件
+    "memory_store.json"          # 旧的 json 版存储
     "app.log"
     ".env"                       # 密钥
     ".env.*"
@@ -80,7 +82,7 @@ echo
 echo "自检："
 failed=0
 for probe in ".git/" "agent/intent/models/" ".env" "global_config.json" \
-    "memory_store.db" "exports/"; do
+    "memory_store.db" "chat_history.db" "exports/"; do
     if unzip -Z1 "$OUT" | grep -q "^$probe"; then
         echo "  [x] 仍包含 $probe"
         failed=1
@@ -88,6 +90,16 @@ for probe in ".git/" "agent/intent/models/" ".env" "global_config.json" \
         echo "  [ok] 已排除 $probe"
     fi
 done
+
+# 兜底自检：任何 .db / -wal / -shm / -journal 都不该出现在包里。
+# 只列白名单式的探测会漏（新加一个库就漏一个），这里按后缀整体卡。
+if unzip -Z1 "$OUT" | grep -qE '\.db(-wal|-shm|-journal)?$'; then
+    echo "  [x] 仍包含 .db 数据库文件："
+    unzip -Z1 "$OUT" | grep -E '\.db(-wal|-shm|-journal)?$' | head -5 | sed 's/^/      /'
+    failed=1
+else
+    echo "  [ok] 已排除所有 .db 数据库文件"
+fi
 
 # 反向自检：必需的代码包必须在包里（部署后启动即 import，缺一个就崩）。
 # 踩过的坑："memory/*" 曾被当成运行时数据整目录排除，线上直接
