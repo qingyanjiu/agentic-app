@@ -81,6 +81,13 @@ _DATA_VETO = re.compile(
     r"数据|统计|数量|多少|在线率|占比|排名|趋势|报表|明细|清单|列表|记录|日志|台账|情况"
 )
 
+# 只提「轨迹」没说是谁的：场景通道会追问「请告诉我是谁的轨迹」，
+# 比掉进 L2 让模型回答「我没有个人轨迹追踪功能」好。
+# 「访客轨迹」是访客统计（scene_show_visitor_track），不算在内。
+_PERSON_TRACK_CUE = re.compile(
+    r"^\s*(?:人员|个人)?(?:轨迹|行踪)(?:回放)?\s*[。.!！？?]*\s*$"
+)
+
 # 「有哪些/几个/都有」= 要一份清单，既不是开关画面，也不是在补答场景追问。
 # 实测「7楼有哪些监控」在场景追问态里被拼回场景通道，结果给用户弹「选哪台设备」，
 # 而他要的是列表。这条在任何一处抢走之前先兜住。
@@ -241,6 +248,18 @@ class Router:
                 tool=None,
                 confidence=1.0,
                 reason="scene_monitor",
+                needs_confirm=True,
+            )
+
+        # ②.6 只说了「轨迹」没说人名的：交给场景通道追问「是谁的轨迹」。
+        # 掉进 L2 的话，模型手上只有查询工具，只会答「我没有个人轨迹追踪功能」。
+        if _PERSON_TRACK_CUE.search(query):
+            return RoutePlan(
+                level="L0",
+                domain="scene",
+                tool=None,
+                confidence=1.0,
+                reason="scene_person_track",
                 needs_confirm=True,
             )
 

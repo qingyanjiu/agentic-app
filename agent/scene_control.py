@@ -34,7 +34,9 @@ _TOOL_LABELS = {
     "scene_recover_view": "恢复视角",
     "scene_close_detail": "关闭详情",
     "scene_reset_all": "全部重置",
+    "scene_close_track": "关闭轨迹",
     "scene_show_visitor_track": "访客轨迹",
+    "scene_show_person_track": "人员轨迹",
     "scene_show_camera": "监控画面",
     "scene_show_inspection": "巡检展示",
     "scene_show_meeting_rooms": "会议室展示",
@@ -81,6 +83,8 @@ _FAST_PATH_TOOLS = {
     "scene_reset_all",
     "scene_set_env",
     "scene_show_visitor_track",
+    "scene_show_person_track",
+    "scene_close_track",
     "scene_show_inspection",
     "scene_show_meeting_rooms",
     "scene_show_dining",
@@ -586,6 +590,17 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
         return {"tool": "scene_recover_view", "arguments": {}}
     if re.search(r"关闭弹窗|关掉弹窗|退出详情|关闭详情", q):
         return {"tool": "scene_close_detail", "arguments": {}}
+    # 关闭轨迹要排在「清场」和「人员轨迹」之前：
+    #   「把轨迹全部关掉」含「全部关掉」，先判清场就成了 scene_reset_all；
+    #   「关闭张三的轨迹」还能匹配到人名 + 轨迹，先画后关就前后颠倒了。
+    # 顺序也决定语义：用户先看到轨迹、再说关掉，要的是清轨迹不是重画。
+    if re.search(
+        r"(?:关闭|关掉|关了|清掉|清除|清空|收起|隐藏|不看|退出|删掉|删除)"
+        r".{0,6}?(?:轨迹|路线|路径)"
+        r"|(?:轨迹|路线|路径).{0,6}?(?:关闭|关掉|清掉|清除|收起|隐藏|不看|退出|删掉|删除)",
+        q,
+    ):
+        return {"tool": "scene_close_track", "arguments": {}}
     if re.search(r"清场|全部关掉|都关掉|回到初始状态", q):
         return {"tool": "scene_reset_all", "arguments": {}}
 
@@ -631,6 +646,40 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
             category = "MENJIN"
         return {"tool": "scene_show_device_category",
                 "arguments": _args(category=category)}
+
+    # 人员轨迹：参数只有人名，规则能抠出来就直发；抠不到就追问，
+    # 不能退化成 scene_show_visitor_track（那是访客统计，不是某个人的路径）。
+    # 带动词：「画一下张三的轨迹」「看张三的轨迹」
+    person_track = re.search(
+        r"(?:画|绘制|回放|展示|显示|打开|调出|查看|看看|看一下|看下|看)"
+        r"\s*(?:一下|下)?\s*([\u4e00-\u9fa5]{2,4}?)\s*(?:的)?\s*(?:人员)?轨迹",
+        q,
+    )
+    # 不带动词：「张三的轨迹」「张三的轨迹、」。必须要求「的」，
+    # 否则「张三昨天轨迹」会被抠成「张三昨天」这个不存在的名字。
+    if not person_track:
+        person_track = re.search(r"([\u4e00-\u9fa5]{2,4})\s*的\s*(?:人员)?轨迹", q)
+    if person_track and "访客" not in q:
+        name = person_track.group(1).strip()
+        # 「展示张三今天的轨迹」会把「张三今天」整段抠出来。时间词不是人名的
+        # 一部分，不剥掉后端就按「张三今天」查 —— 匹配不上，会随机返回别人的轨迹。
+        name = re.sub(
+            r"(今天|今日|昨天|昨日|前天|当天|上午|下午|中午|早上|晚上|夜里|凌晨|"
+            r"本周|这周|上周|最近|近几天|刚才).*$",
+            "",
+            name,
+        ).strip()
+        if not name or name in {"人员", "访客", "这个", "那个", "他", "她", "谁"}:
+            return {"need_clarify": True,
+                    "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
+        # sidecar 没提供这个工具时不下发（否则 call_tool 报 unknown tool）
+        if "scene_show_person_track" in tool_map:
+            return {"tool": "scene_show_person_track", "arguments": {"name": name}}
+        return None
+    # 抠不出人名的「轨迹」也要追问，不能落到后面的设备规则上
+    if re.search(r"轨迹|行踪", q) and "访客" not in q:
+        return {"need_clarify": True,
+                "question": "请告诉我是谁的轨迹，例如“画一下张三的轨迹”。"}
 
     if "访客" in q:
         return {"tool": "scene_show_visitor_track", "arguments": _args()}

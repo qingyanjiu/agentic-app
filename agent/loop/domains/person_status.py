@@ -226,6 +226,14 @@ def build_domain(toolbox: McpToolbox) -> DomainSpec:
         query_type = slots.get("query_type") or "count"
         tool_name = JAVA_TOOL_MAP.get(query_type)
         if tool_name is None:
+            # 轨迹/位置没有查询接口。别让模型说「没有个人轨迹追踪功能」——
+            # 场景通道能画个人轨迹，这里给一句用户能走通的话。
+            if query_type in {"trace", "location"}:
+                return ToolOutcome(
+                    "个人轨迹、位置没有查询接口，要在场景里看："
+                    "请引导用户说「画一下张三的轨迹」，我会把他的行走路线画到大屏上。",
+                    is_error=True,
+                )
             return ToolOutcome(
                 f"人员态势的「{query_type}」查询暂未接入后端，请直接告诉用户这个口径暂时查不了。",
                 is_error=True,

@@ -65,11 +65,24 @@ _TYPE_WORD_RE = re.compile(r"监控|摄像头|画面|视频|门禁|道闸|梯控
 # 环境指令（时间/天气）永远不需要设备解析。漏了这张表，「时间切到晚上」
 # 「切到下雨天」会被当成设备名去查台账，回一句「匹配到 12 台设备，请选择」。
 # 必须放在 _TYPE_WORD_RE 之后判断：「打开晚上的监控」仍要解析设备。
+#
+# 天气词要覆盖 scene_set_env.env_weather 的**全部枚举**（晴天|多云|阴天|
+# 小雨|中雨|大雨|暴雨|雷阵雨|雾|小雪|中雪|大雪|暴雪|雨夹雪）。只写常用几种
+# 会漏：「切到多云」曾不在表里，被当成设备名查台账，回了
+# 「这个条件匹配到 579 台设备」，再问一轮变成「没听明白你要看哪台设备」。
 _ENV_WORD = re.compile(
     r"时间|几点|\d{1,2}\s*[点:：]|"
     r"晚上|白天|傍晚|中午|上午|下午|清晨|早上|夜晚|夜间|深夜|凌晨|"
-    r"天气|下雨|雨天|小雨|大雨|晴天|晴朗|下雪|小雪|大雪|雾天|大雾|阴天|台风"
+    r"天气|下雨|雨天|阵雨|小雨|中雨|大雨|暴雨|雷阵雨|雷雨|雨夹雪|"
+    r"下雪|小雪|中雪|大雪|暴雪|"
+    r"晴天|晴朗|放晴|天晴|多云|阴天|雾天|大雾|雾霾|雾(?!化)|台风"
 )
+
+# 人员/访客轨迹是场景绘制（scene_show_person_track / scene_show_visitor_track），
+# 不是设备名。漏了这条：「张三的轨迹」被当成设备名去查台账，回了
+# 「这个条件匹配到 579 台设备」+ 一串门禁。
+# 放在 _TYPE_WORD_RE 之后判断：「监控轨迹」这类仍按设备处理。
+_PERSON_TRACK_WORD = re.compile(r"轨迹|行踪")
 
 # 追问态出口话术：用户既没给序号、也没说出设备名 → 不再猜，直接放开追问。
 # 调用方（app.py）看到这句要清掉会话态，否则下一句还会被当成补答。
@@ -119,6 +132,9 @@ def has_device_reference(query: str) -> bool:
     # 环境指令（时间/天气）交给 scene_set_env，不查台账。放在设备类型词之后：
     # 「打开晚上的监控」仍是设备诉求。
     if _ENV_WORD.search(text):
+        return False
+    # 人员/访客轨迹同样不是设备名，交给 scene_show_person_track 绘制。
+    if _PERSON_TRACK_WORD.search(text):
         return False
     residual = _STRIP_ACTION.sub("", text).strip(" 的，,。：:")
     if len(residual) < 3 or _SCOPE_WORD.search(residual) or _SCENE_VIEW_WORD.search(residual):

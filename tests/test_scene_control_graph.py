@@ -79,6 +79,25 @@ SCENE_TOOLS = [
         "description": "查询场景当前状态",
         "inputSchema": {"type": "object", "properties": {}},
     },
+    {
+        "name": "scene_show_person_track",
+        "description": "查询指定人员的轨迹",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "人员姓名"}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "scene_show_visitor_track",
+        "description": "展示访客轨迹",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "scene_close_track",
+        "description": "关闭人员轨迹并回到整栋楼",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
 ]
 
 
@@ -504,3 +523,115 @@ def test_failure_is_not_dressed_as_success():
 
     assert "失败" in text, text
     assert not text.startswith("已为您"), text
+
+
+def test_rule_fallback_person_track():
+    """「画一下张三的轨迹」→ scene_show_person_track，人名从原话抠出来。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("画一下张三的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_without_verb():
+    """「张三的轨迹」不带动词也要直发，不能等 LLM（掉 L2 只会说没这个功能）。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("张三的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_strips_time_word():
+    """「展示张三今天的轨迹」人名是张三 —— 时间词不是人名的一部分。
+
+    不剥掉的话后端会按「张三今天」去查，匹配不上就随机返回别人的轨迹。
+    """
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("展示张三今天的轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_only_time_asks():
+    """「今天的轨迹」剥完没名字了，要追问而不是拿空名字去查。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("今天的轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
+
+def test_rule_person_track_without_name_asks():
+    """没人名时追问，不能退化成访客轨迹（那是访客统计，不是某个人的路径）。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("看人员轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
+
+def test_rule_visitor_track_not_stolen_by_person_track():
+    """「访客轨迹」仍走 scene_show_visitor_track，不被人员轨迹规则抢走。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("显示访客轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_show_visitor_track"
+
+
+def test_rule_bare_track_asks_not_device():
+    """裸「轨迹」追问是谁的轨迹，不能当成设备名去查台账。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("轨迹")))
+
+    assert _action_calls(client) == []
+    assert "谁的轨迹" in asks_of(final)[0]["question"]
+
+
+def test_rule_close_track():
+    """「关闭轨迹」→ scene_close_track：清轨迹并回整栋楼。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("关闭轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"
+
+
+def test_rule_close_track_not_stolen_by_reset_all():
+    """「把轨迹全部关掉」含「全部关掉」，仍应是关轨迹，不能降级成清场。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("把轨迹全部关掉")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"
+
+
+def test_rule_close_track_not_stolen_by_show_track():
+    """「关闭张三的轨迹」能被人员轨迹规则匹配到人名，但语义是关，不能画起来。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("关闭张三的轨迹")))
+
+    assert _action_calls(client)[0][0] == "scene_close_track"

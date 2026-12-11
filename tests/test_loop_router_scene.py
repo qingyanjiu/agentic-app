@@ -209,3 +209,24 @@ def test_open_monitor_with_direction_word_still_scene():
     assert plan.level == "L0"
     assert plan.domain == "scene"
     assert plan.reason == "scene_monitor"
+
+
+def test_query_verb_with_track_goes_scene_not_business():
+    """「查看张三的轨迹」带查询动词，仍要走场景。
+
+    人员轨迹只有场景能画，业务侧没有 trace 接口 —— 判成业务只会返回空
+    tool 掉进 L2，让模型答「没有这个功能」。
+    """
+    for query in ["查看张三的轨迹", "查询张三的轨迹", "查一下李四今天的轨迹"]:
+        plan = asyncio.run(_router("person_status", 0.70, 0.30).route(query))
+
+        assert plan is not None, query
+        assert plan.level == "L0", query
+        assert plan.domain == "scene", query
+
+
+def test_data_word_still_business():
+    """其他数据词仍判业务：「查看三楼监控数据」不能被放宽成场景。"""
+    plan = asyncio.run(_router("device_status", 0.72, 0.30).route("查看三楼监控数据"))
+
+    assert plan is None or plan.level != "L0"
