@@ -1209,6 +1209,16 @@ def _convert_docx_to_pdf(docx_path: str) -> str:
     return pdf_path
 
 
+@app.get("/health")
+async def health():
+    """容器探活专用：不碰文档端点、不碰任何可选依赖，够快够稳。
+
+    compose 的 healthcheck 原本探 /docs，而 /docs 已随暴露面收敛关掉，
+    继续探它会让容器永远停在 unhealthy —— 这里单独给一个稳定端点。
+    """
+    return {"status": "ok"}
+
+
 @app.get("/health/pdf")
 async def health_pdf():
     """排查 PDF 转换环境：确认当前后端进程能否找到 LibreOffice。"""
