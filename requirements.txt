@@ -27,6 +27,9 @@ jionlp
 # ---- 配置 ----
 PyYAML==6.0.1                   # mcp_client/mcp_server_config.yaml
 
+# ---- 报告生成（doc_tools：Word 排版；matplotlib 仅图表用，缺失时降级为表格）----
+python-docx==1.2.0
+matplotlib==3.8.4
 # ---- 冒烟脚本（scripts/ws_loop_smoke.py）----
 websockets==15.0.1
 

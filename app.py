@@ -1,5 +1,6 @@
 # uvicorn app:app --host 0.0.0.0 --port 8000 --reload
 import json
+import base64
 import os
 import re
 
@@ -31,6 +32,7 @@ if dotenv_values is not None:
                 os.environ[_name] = _value
 from typing import Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from models.llm import CustomLLMFactory
 # 旧链路的 LangGraphPipeline / McpSkillAgent 已随 graph/、skills/ 一起删除
@@ -122,10 +124,30 @@ if (os.getenv("CHAT_READ_API") or "").strip().lower() not in ("", "0", "false", 
         "GET /chat/sessions/{user_id}/{session_id}/messages"
     )
 
-# 默认对外只有 WS /chat；上面那个只读历史接口要 CHAT_READ_API=1 才挂。
-# 报告下载（/reports）、图片上传（/upload/image + /uploads）、语音调试页（/static）都已移除 ——
-# 它们属于 gen_doc / 多模态 / 语音这类"非 agent 能力"，以后按插件接入，不放在 agent 服务里。
-# 调试页是纯静态文件：直接打开 web/index.html（不经过本服务）。
+# 默认对外只有 WS /chat 和 WS /gen_doc；上面那个只读历史接口要 CHAT_READ_API=1 才挂。
+# 报告下载主路径是 WS /gen_doc 的 download_report action（按 base64 分块推回），
+# 不依赖前端能否直接访问 8001；/reports 静态挂载只作兜底。
+# 图片上传（/upload/image + /uploads）、语音调试页（/static）仍未迁入。
+#
+# 报告生成依赖 python-docx / matplotlib，缺库时只禁用这一块，不影响对话主链路。
+try:
+    from agent.report_pipeline import ReportPipeline, REPORT_DIR
+    from agent.report_collect import build_tool_map
+    from agent.doc_data_collector import DocDataCollector
+
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    app.mount("/reports", StaticFiles(directory=REPORT_DIR), name="reports")
+    REPORT_ENABLED = True
+    logger.info("[startup] 报告生成已启用，输出目录 %s", REPORT_DIR)
+except Exception as _report_exc:  # pragma: no cover - 缺依赖时才走到这里
+    ReportPipeline = None  # type: ignore[assignment]
+    DocDataCollector = None  # type: ignore[assignment]
+    build_tool_map = None  # type: ignore[assignment]
+    REPORT_DIR = os.path.join(BASE_DIR, "reports")
+    REPORT_ENABLED = False
+    logger.warning(
+        "[startup] 报告生成不可用（%s），WS /gen_doc 只会返回错误提示", _report_exc
+    )
 
 # 全局模型：配置全部来自环境变量，见 models/llm.py 模块注释
 llm_factory = CustomLLMFactory()
@@ -1062,3 +1084,429 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
             except Exception:
                 logger.warning("客户端已断开，无法发送错误消息")
             break
+
+
+# ============================================================
+# 报告生成：PDF 导出（docx -> pdf，与 Word 成品同一份渲染）
+#
+# 依赖服务器上的 LibreOffice；可用 SOFFICE_BIN 指定可执行文件路径。
+# 与 real-agent 的同名实现一致：纯标准库，不涉及 langchain。
+# ============================================================
+import shutil
+import subprocess
+import tempfile
+import threading
+from pathlib import Path
+from urllib.parse import quote
+
+_PDF_CONVERT_LOCK = threading.Lock()
+
+# Debian/Ubuntu、CentOS、macOS 常见安装位置；PATH 被裁剪时也能找到
+_SOFFICE_CANDIDATES = (
+    "/usr/bin/soffice",
+    "/usr/bin/libreoffice",
+    "/usr/lib/libreoffice/program/soffice",
+    "/usr/lib/libreoffice/program/soffice.bin",
+    "/usr/lib64/libreoffice/program/soffice",
+    "/usr/lib64/libreoffice/program/soffice.bin",
+    "/usr/local/bin/soffice",
+    "/opt/libreoffice/program/soffice",
+    "/opt/libreoffice*/program/soffice",
+    "/snap/bin/libreoffice",
+    "/Applications/LibreOffice.app/Contents/MacOS/soffice",
+)
+
+
+def _find_soffice() -> Optional[str]:
+    """定位 LibreOffice 可执行文件。"""
+    configured = os.environ.get("SOFFICE_BIN", "").strip()
+    if configured and os.path.isfile(configured):
+        return configured
+
+    for name in ("soffice", "libreoffice"):
+        found = shutil.which(name)
+        if found:
+            return found
+
+    import glob as _glob
+
+    for pattern in _SOFFICE_CANDIDATES:
+        for candidate in _glob.glob(pattern):
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                return candidate
+
+    program_files = [
+        os.environ.get("ProgramFiles", r"C:\Program Files"),
+        os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+    ]
+    for base in program_files:
+        for candidate in _glob.glob(
+            os.path.join(base, "LibreOffice*", "program", "soffice.exe")
+        ):
+            if os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+def _convert_docx_to_pdf(docx_path: str) -> str:
+    """用 LibreOffice 把 docx 转成 pdf，返回 PDF 绝对路径。
+
+    转换在服务器上完成，内容和排版与下载的 Word 完全一致；同一个 docx
+    只转一次（PDF 比 docx 新就直接复用）。
+    """
+    pdf_path = os.path.splitext(docx_path)[0] + ".pdf"
+    try:
+        if os.path.getmtime(pdf_path) >= os.path.getmtime(docx_path):
+            return pdf_path
+    except OSError:
+        pass
+
+    soffice = _find_soffice()
+    if not soffice:
+        raise RuntimeError(
+            "服务器未安装 LibreOffice，无法把 Word 转成 PDF；"
+            "请安装 libreoffice-writer（或设置 SOFFICE_BIN）后重试"
+        )
+
+    out_dir = os.path.dirname(docx_path) or REPORT_DIR
+    timeout = int(os.environ.get("PDF_CONVERT_TIMEOUT", "120"))
+
+    with _PDF_CONVERT_LOCK:
+        # 等锁期间可能已经被另一个请求转好了
+        try:
+            if os.path.getmtime(pdf_path) >= os.path.getmtime(docx_path):
+                return pdf_path
+        except OSError:
+            pass
+
+        # 独立 profile，避免并发调用时争用默认的 LibreOffice 用户配置
+        profile_dir = tempfile.mkdtemp(prefix="lo-pdf-")
+        cmd = [
+            soffice,
+            f"-env:UserInstallation={Path(profile_dir).resolve().as_uri()}",
+            "--headless",
+            "--norestore",
+            "--convert-to",
+            "pdf",
+            "--outdir",
+            out_dir,
+            docx_path,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"PDF 转换超时（>{timeout}s）")
+        finally:
+            shutil.rmtree(profile_dir, ignore_errors=True)
+
+    if not os.path.isfile(pdf_path):
+        detail = (
+            (proc.stderr or b"").decode("utf-8", "ignore").strip()
+            or (proc.stdout or b"").decode("utf-8", "ignore").strip()
+        )
+        raise RuntimeError(detail[:200] or "LibreOffice 未生成 PDF 文件")
+    return pdf_path
+
+
+@app.get("/health/pdf")
+async def health_pdf():
+    """排查 PDF 转换环境：确认当前后端进程能否找到 LibreOffice。"""
+    return {
+        "soffice": _find_soffice(),
+        "SOFFICE_BIN": os.environ.get("SOFFICE_BIN", ""),
+        "report_enabled": REPORT_ENABLED,
+    }
+
+
+async def _push_report_file(websocket, payload: dict, send_event) -> None:
+    """把报告文件按 base64 分块推回前端（走同一条 WS）。
+
+    分块的原因：sidecar 的 WS 单帧/缓冲区可能只有 8KB，一次发整份文件会被截断。
+    走 WS 而不用 HTTP /reports：文件只在"生成它的那个智能体实例"上，
+    用 HTTP 可能落到另一个实例而 404。
+    """
+    file_name = os.path.basename(str(payload.get("file_name") or "").strip())
+    if not file_name.lower().endswith(".docx"):
+        await send_event({"type": "report_file_error", "content": "文件名不合法"})
+        return
+
+    file_path = os.path.join(REPORT_DIR, file_name)
+    if not os.path.isfile(file_path):
+        await send_event({
+            "type": "report_file_error",
+            "file_name": file_name,
+            "content": "报告文件不存在，请重新生成",
+        })
+        return
+
+    want_pdf = (
+        str(payload.get("action") or "").strip() == "download_report_pdf"
+        or str(payload.get("format") or "").strip().lower() == "pdf"
+    )
+    if want_pdf:
+        # LibreOffice 转换是阻塞调用，放到线程里跑，避免卡住事件循环
+        try:
+            file_path = await asyncio.to_thread(_convert_docx_to_pdf, file_path)
+        except Exception as exc:  # noqa: BLE001 - 失败原因原样回给前端
+            logger.exception("报告转 PDF 失败: %s", file_path)
+            await send_event({
+                "type": "report_file_error",
+                "file_name": file_name,
+                "content": f"PDF 转换失败：{exc}",
+            })
+            return
+        file_name = os.path.basename(file_path)
+        mime = "application/pdf"
+    else:
+        mime = (
+            "application/vnd.openxmlformats-officedocument"
+            ".wordprocessingml.document"
+        )
+
+    try:
+        with open(file_path, "rb") as f:
+            raw = f.read()
+        encoded = base64.b64encode(raw).decode("ascii")
+    except OSError as exc:
+        await send_event({"type": "report_file_error", "content": f"读取报告失败：{exc}"})
+        return
+
+    chunk_size = 6000
+    total = max(1, (len(encoded) + chunk_size - 1) // chunk_size)
+    for seq in range(total):
+        ok = await send_event({
+            "type": "report_file_chunk",
+            "file_name": file_name,
+            "seq": seq,
+            "total": total,
+            "content": encoded[seq * chunk_size:(seq + 1) * chunk_size],
+            "mime": mime,
+        })
+        if not ok:
+            break
+
+
+# ============================================================
+# 报告生成 WS：/gen_doc/{user_id}/{session_id}
+#
+# 与 real-agent 的差别只有编排方式：那边用 GenDocPipeline（langgraph），
+# 这边用 agent/report_pipeline.py 的顺序 for 循环。指令解析、业务数据采集、
+# Word 排版、六章 prompt 全部原样复用。
+#
+# 两条输入链路：
+#   1. {"instruction": "生成本月运营报告"} → 解析参数 + 拉业务数据 → 生成
+#   2. {"query": {…完整 data…}}            → 兼容前端直传业务数据
+# 下载走同一条 WS：{"action": "download_report", "file_name": "..."}，
+# 返回 report_file_chunk 分块；/reports 静态挂载只是兜底。
+# ============================================================
+@app.websocket("/gen_doc/{user_id}/{session_id}")
+async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
+    # 与对话共用同一套在线连接计数
+    conn_id = register_connection(user_id)
+    try:
+        await _doc_ws_impl(websocket, user_id, session_id)
+    finally:
+        unregister_connection(conn_id)
+
+
+async def _doc_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
+    await websocket.accept()
+    # 计时代理：报告生成没有 answer 事件，只统计总时长
+    websocket = TurnTimedWebSocket(websocket)
+
+    if not session_id:
+        session_id = str(uuid.uuid4())
+
+    async def send_event(payload: dict):
+        """报告生成过程中的结构化进度事件。"""
+        return await safe_send_message(
+            websocket,
+            {"event": "custom", "data": _safe_serialize(payload)},
+        )
+
+    async def finish_with_error(message: str):
+        await send_event({"type": "error", "content": message})
+        await safe_send_message(websocket, {"status": "done"})
+
+    if not REPORT_ENABLED:
+        await finish_with_error(
+            "报告生成未启用：服务端缺少 python-docx 等依赖，请检查安装后重启。"
+        )
+        try:
+            await websocket.close()
+        except Exception:  # noqa: BLE001 - 关连接失败不影响主流程
+            pass
+        return
+
+    collector = DocDataCollector(llm)
+    # 懒建：只有走 instruction 链路才需要连 MCP，下载/直传用不到
+    toolbox = None
+    tool_map: Optional[dict] = None
+
+    while True:
+        try:
+            data = await websocket.receive_text()
+            payload = json.loads(data)
+        except WebSocketDisconnect:
+            logger.info("报告连接断开 -- %s-%s", user_id, session_id)
+            return
+        except Exception as exc:  # noqa: BLE001 - 单条报文坏掉不该断连接
+            logger.warning("报告请求解析失败: %s", exc)
+            if not await safe_send_message(websocket, {"status": "done"}):
+                return
+            continue
+
+        # ---------- 下载：走同一条 WS，避免落到别的实例后 404 ----------
+        action = str(payload.get("action") or "").strip()
+        if action in ("download", "download_report", "download_report_pdf"):
+            await _push_report_file(websocket, payload, send_event)
+            continue
+
+        instruction = (payload.get("instruction") or "").strip()
+        query = payload.get("query")
+        style = payload.get("style")
+
+        # Token 埋点：报告生成也是一轮提问，单独标记 source
+        set_turn(
+            request_id=uuid.uuid4().hex,
+            user_id=user_id,
+            session_id=str(session_id),
+            source="gen_doc",
+        )
+        websocket.begin_turn()
+
+        if not instruction and not query:
+            await finish_with_error("缺少生成指令或报告数据")
+            continue
+
+        if instruction:
+            # ========== 链路一：自然语言指令 → 真实业务数据 → 报告 ==========
+            await send_event({
+                "type": "doc_step", "step": "parse", "status": "running",
+                "message": "正在理解生成指令…",
+            })
+
+            if tool_map is None:
+                await send_event({
+                    "type": "doc_step", "step": "connect", "status": "running",
+                    "message": "正在连接园区数据服务…",
+                })
+                try:
+                    from agent.loop.runtime import McpToolbox
+
+                    toolbox = McpToolbox()
+                    tool_map = build_tool_map(toolbox)
+                except Exception as exc:  # noqa: BLE001 - 连不上就报失败，不中断连接
+                    logger.error("报告数据服务初始化失败: %s", exc)
+                    tool_map = {}
+                await send_event({
+                    "type": "doc_step",
+                    "step": "connect",
+                    "status": "done" if tool_map else "failed",
+                    "message": (
+                        f"数据服务已就绪（{len(tool_map)} 个工具）"
+                        if tool_map else "数据服务连接失败"
+                    ),
+                })
+
+            overrides = {
+                k: payload.get(k)
+                for k in (
+                    "company", "start_date", "end_date", "dimensions",
+                    "period", "topics",
+                )
+                if payload.get(k)
+            }
+            params = await collector.parse_instruction(instruction, overrides)
+            await send_event({"type": "doc_params", **params})
+            await send_event({
+                "type": "doc_step", "step": "parse", "status": "done",
+                "message": "已解析生成指令",
+            })
+
+            if not tool_map:
+                await finish_with_error(
+                    "园区数据服务未连接，无法获取真实业务数据。"
+                    "请确认 Java MCP sidecar 已启动后重试。"
+                )
+                continue
+
+            dimension_data = await collector.collect(params, tool_map, send_event)
+            if not any(dimension_data.values()):
+                await finish_with_error("未获取到任何维度的业务数据，报告未生成")
+                continue
+
+            query = json.dumps(
+                {
+                    "company": params.get("company", "园区"),
+                    "start_date": params.get("start_date"),
+                    "end_date": params.get("end_date"),
+                    "dimensions": params.get("dimensions"),
+                    "data": dimension_data,
+                },
+                ensure_ascii=False,
+            )
+        else:
+            # ========== 链路二：前端直接传完整业务数据 ==========
+            try:
+                query_obj = json.loads(query) if isinstance(query, str) else query
+            except (ValueError, TypeError):
+                await finish_with_error("query 不是合法的 JSON")
+                continue
+            if not isinstance(query_obj, dict):
+                await finish_with_error("query 必须是 JSON 对象")
+                continue
+            if not query_obj.get("data"):
+                await finish_with_error("缺少报告数据 data，拒绝生成空报告")
+                continue
+
+        # 两条链路最后都把参数塞进了 query JSON，这里统一取出
+        try:
+            q_obj = json.loads(query) if isinstance(query, str) else (query or {})
+        except (ValueError, TypeError):
+            q_obj = {}
+        if not isinstance(q_obj, dict):
+            q_obj = {}
+
+        await send_event({
+            "type": "doc_step", "step": "generate", "status": "running",
+            "message": "正在生成报告章节…",
+        })
+
+        dimensions = q_obj.get("dimensions") or []
+        pipeline = ReportPipeline(
+            llm=llm,
+            user_id=user_id,
+            session_id=str(session_id),
+            query=query if isinstance(query, str) else json.dumps(query, ensure_ascii=False),
+            style=style,
+            company=str(q_obj.get("company") or "园区"),
+            start_date=str(q_obj.get("start_date") or "未知时间"),
+            end_date=str(q_obj.get("end_date") or "未知时间"),
+            dimension="、".join(dimensions) if dimensions else "综合",
+            dimension_data=q_obj.get("data") or {},
+        )
+
+        try:
+            result = await pipeline.run(send_event)
+        except Exception as exc:  # noqa: BLE001 - 生成失败要回给前端而不是断连
+            logger.error("报告生成异常: %s", exc, exc_info=True)
+            await finish_with_error(f"报告生成失败：{exc}")
+            continue
+
+        if not result.get("file_name"):
+            await finish_with_error("报告未生成成功")
+            continue
+
+        # pipeline.run 内部已经发过 doc_step generate/done，这里只补 final_file
+        await send_event({
+            "type": "final_file",
+            "file_name": result["file_name"],
+            "download_url": f"/reports/{quote(result['file_name'])}",
+            "failed_chapters": result.get("failed_chapters") or [],
+        })
+
+        if not await safe_send_message(websocket, {"status": "done"}):
+            websocket.abort_turn()
+            return
+        logger.info("doc done -- %s-%s", user_id, session_id)
