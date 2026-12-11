@@ -153,7 +153,9 @@ class ReportPipeline:
         result = {
             "file_name": self.word_file_name,
             "file_path": saved or self.word_file_path,
-            "download_url": f"/reports/{self.word_file_name}" if self.word_file_name else "",
+            # 不产出 /reports 地址：服务端已不挂那个静态目录，下载统一走
+            # WS 的 download_report（分块推回），这里留空让调用方别无选择。
+            "download_url": "",
             "chapters": list(self.chapter_contents),
             "failed_chapters": failed,
             "duration_ms": int((time.time() - started) * 1000),

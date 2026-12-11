@@ -32,7 +32,6 @@ if dotenv_values is not None:
                 os.environ[_name] = _value
 from typing import Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from models.llm import CustomLLMFactory
 # 旧链路的 LangGraphPipeline / McpSkillAgent 已随 graph/、skills/ 一起删除
@@ -93,7 +92,10 @@ _console_handler.setFormatter(
 )
 logging.getLogger().addHandler(_console_handler)
 logger = logging.getLogger(__name__)
-app = FastAPI()
+# 三个默认文档端点全部关掉：8001 若被直接暴露，/docs 会把所有 HTTP 接口
+# 连同入参结构一起公开，等于给攻击者一份现成的说明书。本地要调试时
+# 临时把下面三个参数删掉即可，不要提交回去。
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # 添加 CORS 支持（解决跨域问题）
 app.add_middleware(
     CORSMiddleware,
@@ -126,7 +128,8 @@ if (os.getenv("CHAT_READ_API") or "").strip().lower() not in ("", "0", "false", 
 
 # 默认对外只有 WS /chat 和 WS /gen_doc；上面那个只读历史接口要 CHAT_READ_API=1 才挂。
 # 报告下载主路径是 WS /gen_doc 的 download_report action（按 base64 分块推回），
-# 不依赖前端能否直接访问 8001；/reports 静态挂载只作兜底。
+# 不依赖前端能否直接访问 8001。也不再挂 /reports 静态目录：那份兜底
+# 反而把整个报告目录暴露成一个可枚举的 HTTP 路径，代价大于收益。
 # 图片上传（/upload/image + /uploads）、语音调试页（/static）仍未迁入。
 #
 # 报告生成依赖 python-docx / matplotlib，缺库时只禁用这一块，不影响对话主链路。
@@ -136,7 +139,6 @@ try:
     from agent.doc_data_collector import DocDataCollector
 
     os.makedirs(REPORT_DIR, exist_ok=True)
-    app.mount("/reports", StaticFiles(directory=REPORT_DIR), name="reports")
     REPORT_ENABLED = True
     logger.info("[startup] 报告生成已启用，输出目录 %s", REPORT_DIR)
 except Exception as _report_exc:  # pragma: no cover - 缺依赖时才走到这里
@@ -1097,7 +1099,6 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from urllib.parse import quote
 
 _PDF_CONVERT_LOCK = threading.Lock()
 
@@ -1297,7 +1298,7 @@ async def _push_report_file(websocket, payload: dict, send_event) -> None:
 #   1. {"instruction": "生成本月运营报告"} → 解析参数 + 拉业务数据 → 生成
 #   2. {"query": {…完整 data…}}            → 兼容前端直传业务数据
 # 下载走同一条 WS：{"action": "download_report", "file_name": "..."}，
-# 返回 report_file_chunk 分块；/reports 静态挂载只是兜底。
+# 返回 report_file_chunk 分块 —— 这是唯一的下载通道（不再挂 /reports）。
 # ============================================================
 @app.websocket("/gen_doc/{user_id}/{session_id}")
 async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
@@ -1502,7 +1503,10 @@ async def _doc_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[
         await send_event({
             "type": "final_file",
             "file_name": result["file_name"],
-            "download_url": f"/reports/{quote(result['file_name'])}",
+            # 不再给 /reports 地址：那个挂载已移除，给出去只会让前端
+            # 在 15 秒超时兜底时打到一个必然 404 的路径。下载统一走
+            # {"action": "download_report"}。
+            "download_url": "",
             "failed_chapters": result.get("failed_chapters") or [],
         })
 
