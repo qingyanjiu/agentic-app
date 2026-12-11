@@ -206,6 +206,17 @@ def test_schema_required_args_enforced_even_if_llm_omits():
     assert "点位/对象标识" in asks_of(final)[0]["question"]
 
 
+def test_person_track_arg_label_is_chinese():
+    """人员轨迹的必填参数在追问里要显示「人员姓名」，不能把英文键名甩给用户。
+
+    规则兜底通常先在前面把「轨迹」类问句接走，这条是防 LLM 那条路：
+    sidecar 报缺 name 时，追问文案取自 _ARG_LABELS。
+    """
+    from agent.scene_control import _ARG_LABELS
+
+    assert _ARG_LABELS.get("name") == "人员姓名"
+
+
 def test_rule_fallback_switch_floor():
     client = FakeSceneClient()
     graph = build_scene_control_graph(client, llm=None)

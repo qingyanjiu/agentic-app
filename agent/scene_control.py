@@ -66,6 +66,7 @@ _ARG_LABELS = {
     "floorNum": "楼层",
     "env_time": "时间",
     "env_weather": "天气",
+    "name": "人员姓名",
 }
 
 # 破坏性动作：即使 sidecar 已放行，回答里也要提示"改变了现场状态"
