@@ -314,8 +314,9 @@ python app.py
 # 或使用uvicorn热重载
 uvicorn app:app --host 0.0.0.0 --port 8000 --reload
 
-# 访问API文档
-# http://localhost:8000/docs
+# 探活：GET /health → {"status":"ok"}
+# 注意：/docs、/redoc、/openapi.json 已关闭（暴露面收敛），本地要调接口文档
+# 需临时把 app.py 里 FastAPI(...) 的三个参数删掉，不要提交回去。
 ```
 
 
@@ -828,7 +829,6 @@ agentic-app/
   - `/upload/image`: 图片上传接口
 - **静态文件服务**：
   - `/uploads/`: 上传文件访问
-  - `/reports/`: 生成报告下载
 
 ### 9. `mcp_client/` 模块
 - **`mcp_loader.py`**：MCP配置加载器。`load_mcp_config()` 从 YAML 读取配置、补全地址，并通过 `apply_api_key()` 把 `MCP_API_KEY` 注入到每个 server 的请求头；`get_mcp_tools()` 异步加载配置并通过 `MultiServerMCPClient` 获取 LangChain 兼容的工具列表。这实现了与多个 MCP 服务器的动态集成。

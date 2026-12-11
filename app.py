@@ -46,7 +46,6 @@ import logging
 import uuid
 import time
 import asyncio
-from urllib.parse import quote
 
 # 新增：人员态势/安防态势/食堂管理/车辆态势/信息发布/能源态势/会议管理意图识别相关导入
 # classify_security_sub_type：安防态势子类型（event_type）判定，供安防 handler 追问/兜底使用
@@ -110,7 +109,9 @@ _console_handler.setFormatter(
 )
 logging.getLogger().addHandler(_console_handler)
 logger = logging.getLogger(__name__)
-app = FastAPI()
+# 三个默认文档端点全部关掉：8001 若被直接暴露，/docs 会把所有 HTTP 接口
+# 连同入参结构一起公开。本地要调试时临时把下面三个参数删掉，不要提交回去。
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 # 添加 CORS 支持（解决跨域问题）
 app.add_middleware(
     CORSMiddleware,
@@ -121,11 +122,11 @@ app.add_middleware(
 )
 # 运营后台只读接口：独立大屏项目通过内部网络调用，见 admin_api/
 app.include_router(admin_api_router)
-# 挂载报告文件目录为静态文件服务（绝对路径，避免启动目录不同导致下载 404）
+# 报告输出目录。不挂 /reports 静态目录：那个兜底会把整个报告目录暴露成一个
+# 可枚举的 HTTP 路径（文件名 = 公司名 + 时间戳），收益小于风险。
+# 前端下载统一走 WS /gen_doc 的 {"action": "download_report"}，分块推回。
 REPORT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reports")
 os.makedirs(REPORT_DIR, exist_ok=True)
-# 将 reports 目录挂载为静态目录，前端可直接访问 /reports/文件名.docx 下载
-app.mount("/reports", StaticFiles(directory=REPORT_DIR), name="reports")
 
 # ---- 报告 PDF 导出（docx -> pdf，与 Word 成品同一份渲染） ----
 # 依赖服务器上的 LibreOffice；可用 SOFFICE_BIN 指定可执行文件路径。
@@ -178,6 +179,16 @@ def _find_soffice() -> Optional[str]:
 
 
 logger.info("报告 PDF 转换：LibreOffice = %s", _find_soffice() or "未找到")
+
+
+@app.get("/health")
+async def health():
+    """容器探活专用：不碰文档端点、不碰任何可选依赖，够快够稳。
+
+    compose 的 healthcheck 原本探 /docs，而 /docs 已随暴露面收敛关掉，
+    继续探它会让容器永远停在 unhealthy —— 这里单独给一个稳定端点。
+    """
+    return {"status": "ok"}
 
 
 @app.get("/health/pdf")
@@ -3635,8 +3646,10 @@ async def _doc_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[
                 if (text.get('event') == 'custom'
                         and text.get('data', {}).get('type') == 'final_file'):
                     file_name = text['data'].get('file_name')
-                    if file_name and not text['data'].get('download_url'):
-                        text['data']['download_url'] = f"/reports/{quote(file_name)}"
+                    # 不再补 /reports 地址：静态挂载已移除，给出去只会让前端
+                    # 在超时兜底时打到一个必然 404 的路径。下载只走 download_report。
+                    if file_name:
+                        text['data']['download_url'] = ""
                     await send_event({
                         "type": "doc_step", "step": "generate", "status": "done",
                         "message": "报告生成完成",

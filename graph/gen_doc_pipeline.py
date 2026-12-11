@@ -2,7 +2,6 @@ import json
 import os
 import re
 import time
-from urllib.parse import quote
 from langgraph.checkpoint.memory import MemorySaver
 from typing import TypedDict, Optional, Dict, Any, List
 from langgraph.graph import StateGraph, START, END
@@ -33,7 +32,7 @@ from agent.doc_gen_prompt.get_comprehensive_evaluation_prompt import get_prompt 
 from agent.doc_gen_prompt.get_improvement_suggestions_prompt import get_prompt as gen_improvement_suggestions_prompt  # 新增
 
 
-# 报告输出目录：与 app.py 的 /reports 静态挂载保持一致，且不依赖进程启动目录
+# 报告输出目录：与 app.py 的 REPORT_DIR 保持一致，且不依赖进程启动目录
 _BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _REPORT_DIR = os.path.join(_BASE_DIR, "reports")
 os.makedirs(_REPORT_DIR, exist_ok=True)
@@ -205,7 +204,7 @@ class GenDocPipeline:
             # 文件名带公司名，下载后一眼能认出来；去掉文件系统非法字符
             safe_company = re.sub(r'[\\/:*?"<>|\s]+', '', str(company))[:24] or "园区"
             file_name = f"{safe_company}智慧运营分析报告_{timestamp}.docx"
-            # 生成基础路径（绝对路径，避免启动目录不同导致 /reports 404）
+            # 生成基础路径（绝对路径，避免启动目录不同导致写到别处）
             self.word_file_path = os.path.join(_REPORT_DIR, file_name)
             self.word_file_name = file_name
             # 图表放在报告同级的 _assets 目录，随报告一起生成
@@ -892,8 +891,9 @@ class GenDocPipeline:
                     "company": self.company,
                     "file_name": self.word_file_name,
                     "file_path": self.word_file_path,
-                    # 前端可直接使用的下载地址（/reports 已在 app.py 挂载）
-                    "download_url": f"/reports/{quote(self.word_file_name)}",
+                    # 不产出 /reports 地址：静态挂载已移除，下载走 WS 的
+                    # {"action": "download_report"}，由前端分块拼接。
+                    "download_url": "",
                     "message": "文档生成完成"
                 }
             }
