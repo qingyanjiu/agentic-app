@@ -14,8 +14,14 @@ sqlite持久化
 '''
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(MEMORY_STORE_PATH_SQLITE)
+    # 同一个 memory_store.db 必须所有连接用同一种 journal 模式：
+    # topology / token / connection / intent 四个模块都设了 WAL，这里原来用
+    # 默认（DELETE）打开，会把库从 WAL 拽回去并弄坏 -shm —— 表现为探活/统计
+    # 偶发 "database disk image is malformed"，且 -wal 文件忽大忽无。
+    conn = sqlite3.connect(MEMORY_STORE_PATH_SQLITE, timeout=5)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute("PRAGMA journal_mode=WAL")
     try:
         yield conn
         conn.commit()
