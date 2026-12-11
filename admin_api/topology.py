@@ -4,12 +4,15 @@
 
 - 客户端只有前端能测：tf_park_ue 每 10 秒打一次 `/admin/api/ping`
   （带 `cache: no-store`），用 `PerformanceResourceTiming` 和 `Server-Timing`
-  取分段耗时，再 POST 到 `/admin/api/client-probe`；
+  取分段耗时，再 POST 到 `/admin/api/client-probe`。页面没人打开就没有样本，
+  此时回退到服务端对前端站点的主动探测（`TOPOLOGY_FRONTEND_URL`）；
 - sidecar、Agent、MCP 由 `utils/topology_probe.py` 后台探测；
-- 业务平台优先用 mcp-sidecar 上报的**真实业务调用样本**：sidecar 每次调用
-  平台都记一次耗时，每 10 秒打包 POST 到 `/admin/api/platform-probe`，
-  大屏取近 5 分钟 P50；只有窗口内没有真实流量时才回退到合成探针
-  `TOPOLOGY_PLATFORM_URL`。
+- 业务平台有两路数据，优先真实流量：
+  1. mcp-sidecar 每次调用平台都记耗时，每 10 秒打包 POST 到
+     `/admin/api/platform-probe`，大屏取近 5 分钟 P50；
+  2. 没人用业务功能时，sidecar 的 `PlatformProbeScheduler` 每 10 秒探一次
+     认证接口（空凭据，4xx 即算可达），同样走 platform-probe 上报；
+  3. 两路都没有时才回退到 agent 侧的合成探针 `TOPOLOGY_PLATFORM_URL`。
 
 四个端点：
 
