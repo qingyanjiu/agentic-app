@@ -54,7 +54,7 @@
 - [ ] 在包内附 `README-install.md`：解压、改 `.env`、启动、验证四步
 
 ### 3.4 验证（每次打包都要跑）
-- [ ] 空目录解压 → 按 README 启动 → `/docs` 可访问
+- [ ] 空目录解压 → 按 README 启动 → `GET /health` 返回 `{"status":"ok"}`（`/docs` 已关闭，不要再拿它当探活）
 - [ ] 意图分类可用（`INTENT_MODEL_PATH` 指向包内模型，且断网也能加载）
 - [ ] 与 `mcp-sidecar` 连通（`/mcp/*` 全部返回正常，`scene` 通道可用）
 - [ ] `MCP_API_KEY` 已在 sidecar 与 agent 两边配置为同一个值；无 key 调 `/mcp/**` 返回 401，带 key 可正常握手
