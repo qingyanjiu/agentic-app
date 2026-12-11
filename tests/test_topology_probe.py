@@ -89,15 +89,14 @@ def test_probe_frontend_5xx_is_failure(monkeypatch):
 
 
 # ----------------------------------------------------------------------
-# admin_api/topology.py：client 跳的三条路径
+# admin_api/topology.py：client 跳（只有服务端探测，浏览器上报已下线）
 # ----------------------------------------------------------------------
 def _client_hop_of(data: dict) -> dict:
     return next(h for h in data["hops"] if h["id"] == "client")
 
 
-def _stub_hops(monkeypatch, *, client_rows, frontend_row=None, latest_default=None):
-    """把读库的三处都换掉，避免测试碰到真实 SQLite。"""
-    monkeypatch.setattr(topo, "client_samples", lambda *a, **kw: client_rows)
+def _stub_hops(monkeypatch, *, frontend_row=None, latest_default=None):
+    """把读库的两处都换掉，避免测试碰到真实 SQLite。"""
     monkeypatch.setattr(topo, "recent_samples", lambda *a, **kw: [])
 
     def fake_latest(hop: str, max_age: int):
@@ -108,26 +107,11 @@ def _stub_hops(monkeypatch, *, client_rows, frontend_row=None, latest_default=No
     monkeypatch.setattr(topo, "latest_server", fake_latest)
 
 
-def test_client_hop_prefers_browser_samples(monkeypatch):
-    """有浏览器上报时，兜底不能覆盖真实数据。"""
+def test_client_hop_uses_frontend_probe(monkeypatch):
+    """配了前端地址且探测成功：client 跳取它的延迟与状态。"""
     monkeypatch.setenv("TOPOLOGY_FRONTEND_URL", "http://fe.local/")
     _stub_hops(
         monkeypatch,
-        client_rows=[{"latency_ms": 42, "detail": '{"ttfb_ms": 42}'}],
-        frontend_row={"ok": 1, "latency_ms": 999, "detail": None},
-    )
-
-    hop = _client_hop_of(asyncio.run(topo.system_topology())["data"])
-    assert hop["latency_ms"] == 42
-    assert hop["source"] == "client"
-
-
-def test_client_hop_falls_back_to_frontend_probe(monkeypatch):
-    """没有浏览器上报，但配了前端地址：用服务端探测兜底并标明来源。"""
-    monkeypatch.setenv("TOPOLOGY_FRONTEND_URL", "http://fe.local/")
-    _stub_hops(
-        monkeypatch,
-        client_rows=[],
         frontend_row={
             "ok": 1,
             "latency_ms": 88,
@@ -138,31 +122,30 @@ def test_client_hop_falls_back_to_frontend_probe(monkeypatch):
     hop = _client_hop_of(asyncio.run(topo.system_topology())["data"])
     assert hop["latency_ms"] == 88
     assert hop["source"] == "server-probe"
-    assert hop["detail"]["mode"] == "server-probe-fallback"
+    assert hop["detail"]["mode"] == "server-probe"
     assert hop["detail"]["url"] == "http://fe.local/"
 
 
-def test_client_hop_reports_no_samples_when_nothing_available(monkeypatch):
-    """既没上报也没配地址：如实标 no-samples。"""
+def test_client_hop_reports_no_samples_when_unconfigured(monkeypatch):
+    """没配地址：如实标 no-samples，不拿旧数字或 0 冒充。"""
     monkeypatch.delenv("TOPOLOGY_FRONTEND_URL", raising=False)
-    _stub_hops(monkeypatch, client_rows=[])
+    _stub_hops(monkeypatch)
 
     hop = _client_hop_of(asyncio.run(topo.system_topology())["data"])
     assert hop["latency_ms"] is None
     assert hop["status"] == "down"
-    assert hop["source"] == "client"
-    assert hop["detail"]["mode"] == "no-samples"
+    assert hop["source"] == "server-probe"
+    assert hop["detail"] == {"mode": "no-samples"}
 
 
-def test_client_hop_ignores_stale_frontend_failure(monkeypatch):
+def test_client_hop_ignores_failed_frontend_probe(monkeypatch):
     """前端探测失败（ok=0）时不兜底，避免把失败当延迟展示。"""
     monkeypatch.setenv("TOPOLOGY_FRONTEND_URL", "http://fe.local/")
     _stub_hops(
         monkeypatch,
-        client_rows=[],
         frontend_row={"ok": 0, "latency_ms": None, "detail": '{"mode": "server-probe"}'},
     )
 
     hop = _client_hop_of(asyncio.run(topo.system_topology())["data"])
     assert hop["latency_ms"] is None
-    assert hop["detail"]["mode"] == "no-samples"
+    assert hop["detail"] == {"mode": "no-samples"}
