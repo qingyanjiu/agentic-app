@@ -226,7 +226,11 @@ async def _probe_platform() -> tuple[bool, int | None, dict[str, Any]]:
         return False, None, {"mode": "unconfigured"}
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
+        # 同 _probe_frontend：内网 https 普遍是自签证书，httpx 默认校验证书会让
+        # 探测恒失败。这里只判"接口活着没"，http 地址不受该参数影响。
+        async with httpx.AsyncClient(
+            timeout=_TIMEOUT, follow_redirects=False, verify=False
+        ) as client:
             response = await client.get(url)
         elapsed = max(0, int((time.perf_counter() - started) * 1000))
         ok = response.status_code < 500
@@ -251,7 +255,12 @@ async def _probe_frontend() -> tuple[bool, int | None, dict[str, Any]]:
         return False, None, {"mode": "unconfigured"}
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
+        # 内网站点通常是自签证书（https://10.204.156.30/…），httpx 默认校验证书会
+        # 直接抛 SSLCertVerificationError，探测恒失败（现象：配了 https 就是 down，
+        # 换 http 才通）。这条探针只判"站点活着没"，不判信任链，关掉校验。
+        async with httpx.AsyncClient(
+            timeout=_TIMEOUT, follow_redirects=False, verify=False
+        ) as client:
             response = await client.get(url)
         elapsed = max(0, int((time.perf_counter() - started) * 1000))
         ok = response.status_code < 500
