@@ -124,6 +124,22 @@ def platform_url() -> str:
     return _env("TOPOLOGY_PLATFORM_URL")
 
 
+def frontend_url() -> str:
+    """前端站点（UE 大屏）地址。
+
+    配了之后服务端每轮主动 GET 一次，结果写入 `hop='frontend'`。
+
+    为什么要它：`hop='client'` 只能由浏览器上报，页面没人打开就没有样本，
+    大屏上会一直显示 down —— 监控不该依赖被监控对象的用户行为。这条服务端
+    探测回答的是「前端站点本身是否活着」。
+
+    注意两者语义不同，不能互相替代：
+    - `client`：用户浏览器 → 前端的真实体感（DNS/TLS/排队都算在内）；
+    - `frontend`：服务器 → 前端站点的可达性，测不到用户那一侧的网络。
+    """
+    return _env("TOPOLOGY_FRONTEND_URL")
+
+
 def _safe_url(url: str) -> str:
     """去掉 userinfo / query（可能带凭据），只留 scheme://host:port/path。"""
     try:
@@ -223,6 +239,36 @@ async def _probe_platform() -> tuple[bool, int | None, dict[str, Any]]:
         }
 
 
+async def _probe_frontend() -> tuple[bool, int | None, dict[str, Any]]:
+    """前端站点的服务端合成探针。
+
+    与 `_probe_platform` 同一套写法：未配置时返回 `unconfigured`，不拿 0ms 冒充。
+    4xx 也算站点可达（ok=True）—— 根路径要求登录而回 401/403 是正常的；
+    只有 5xx 和网络错误才算这一跳失败。
+    """
+    url = frontend_url()
+    if not url:
+        return False, None, {"mode": "unconfigured"}
+    started = time.perf_counter()
+    try:
+        async with httpx.AsyncClient(timeout=_TIMEOUT, follow_redirects=False) as client:
+            response = await client.get(url)
+        elapsed = max(0, int((time.perf_counter() - started) * 1000))
+        ok = response.status_code < 500
+        return ok, elapsed, {
+            "url": _safe_url(url),
+            "status": response.status_code,
+            "mode": "server-probe",
+        }
+    except Exception as exc:
+        logger.debug("[topo] 前端站点探测失败 %s: %s", url, exc)
+        return False, None, {
+            "url": _safe_url(url),
+            "mode": "server-probe",
+            "error": f"{type(exc).__name__}: {exc}",
+        }
+
+
 async def _probe_mcp() -> tuple[bool, int | None, str]:
     """MCP 探测：优先 JSON-RPC ping，失败退化 TCP connect。"""
     base = _env("MCP_BASE_URL")
@@ -262,6 +308,18 @@ async def _record(**kwargs: Any) -> None:
 
 
 async def _sample_once() -> None:
+    # 前端站点：服务端主动探，不依赖有没有人打开大屏。
+    # 写入独立的 frontend 跳，不去动 client 跳的样本 —— 两者语义不同，
+    # 合并展示的事情交给 admin_api/topology.py 决定。
+    fe_ok, fe_ms, fe_detail = await _probe_frontend()
+    await _record(
+        hop="frontend",
+        ok=fe_ok,
+        latency_ms=fe_ms,
+        source="server",
+        detail=fe_detail,
+    )
+
     sidecar_ok, sidecar_ms = await _time_http(_sidecar_url())
     agent_ok, agent_ms = await _probe_agent()
 

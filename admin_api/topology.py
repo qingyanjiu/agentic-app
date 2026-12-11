@@ -48,7 +48,7 @@ from memory.topology_store import (
     record,
     record_many,
 )
-from utils.topology_probe import platform_url, probe_interval
+from utils.topology_probe import frontend_url, platform_url, probe_interval
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
@@ -323,22 +323,61 @@ async def system_topology() -> dict[str, Any]:
         client_samples, "client", CLIENT_WINDOW_MINUTES, CLIENT_SAMPLE_LIMIT
     )
 
-    def _client_hop(hop: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
+    async def _client_hop(hop: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
         values = [
             int(row["latency_ms"])
             for row in rows
             if row.get("latency_ms") is not None
         ]
         latency = int(statistics.median(values)) if values else None
+
+        if latency is not None:
+            return {
+                "id": hop,
+                "latency_ms": latency,
+                "status": _status_of(latency),
+                "source": "client",
+                "detail": _parse_detail(rows[0].get("detail")) if rows else None,
+            }
+
+        # 没有浏览器上报（页面没人打开）：用服务端对前端站点的主动探测兜底，
+        # 否则大屏会把「没有样本」显示成「链路故障」。
+        #
+        # 两者测的不是一回事：client 是「用户浏览器 → 前端」的真实体感，
+        # frontend 是「服务器 → 前端站点」的可达性。所以这里把 source 和
+        # detail.mode 都标出来，看板上能一眼看出这条数字是哪来的。
+        if frontend_url():
+            row = await asyncio.to_thread(latest_server, "frontend", max_age)
+            if row is not None and row.get("ok") and row.get("latency_ms") is not None:
+                fe_latency = int(row["latency_ms"])
+                detail = _parse_detail(row.get("detail"))
+                detail = dict(detail) if isinstance(detail, dict) else {}
+                detail.update(
+                    {
+                        "mode": "server-probe-fallback",
+                        "note": "无浏览器上报，改用服务端探测前端站点",
+                    }
+                )
+                return {
+                    "id": hop,
+                    "latency_ms": fe_latency,
+                    "status": _status_of(fe_latency),
+                    "source": "server-probe",
+                    "detail": detail,
+                }
+
         return {
             "id": hop,
-            "latency_ms": latency,
-            "status": _status_of(latency),
+            "latency_ms": None,
+            "status": "down",
             "source": "client",
-            "detail": _parse_detail(rows[0].get("detail")) if rows else None,
+            "detail": {
+                "mode": "no-samples",
+                "window_minutes": CLIENT_WINDOW_MINUTES,
+            },
         }
 
-    hops: list[dict[str, Any]] = [_client_hop("client", client_rows)]
+    hops: list[dict[str, Any]] = [await _client_hop("client", client_rows)]
 
     for hop in ("sidecar", "agent", "mcp"):
         row = await asyncio.to_thread(latest_server, hop, max_age)
