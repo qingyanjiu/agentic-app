@@ -1,10 +1,21 @@
 """会话历史的**只读** HTTP 接口（默认不挂载）。
 
-## 现在为什么不暴露
+## 鉴权
 
-这个接口没有任何鉴权，`user_id` 直接来自 URL —— 一旦挂到公网，谁都能拿别人的会话 id 读历史。
-所以它默认**不注册路由**，只有显式打开 `CHAT_READ_API=1` 时才由 `app.py` 挂上，
-用于本地联调 / 内网回填历史 / 将来接 sidecar 鉴权之后的正式入口。
+复用运营后台那两层（`admin_api/auth.py` 的 `require_screen_access`）：
+
+- `X-Admin-Token`：服务令牌，由 sidecar / nginx 在**服务端**注入，浏览器不持有；
+- `X-Screen-Token`：页面口令（`SCREEN_TOKEN`），由调用方带上。
+
+`SCREEN_TOKEN` 没配时这一层跳过（与 `/admin/api` 的只读统计行为一致）。
+
+## 对外入口
+
+浏览器打不到 8001（只在 compose 网络里 `expose`）：经 nginx → sidecar 的
+`/chat/sessions/**` 转发（`ChatHistoryProxyController`），sidecar 注入服务令牌、
+透传页面口令。
+
+路由仍然默认不挂载（`CHAT_READ_API=1` 才注册），免得没配口令就把它带出去。
 
 ## 接口
 
@@ -39,8 +50,9 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from admin_api.auth import require_screen_access
 from memory.chat_store import get_store
 
 logger = logging.getLogger(__name__)
@@ -48,7 +60,11 @@ logger = logging.getLogger(__name__)
 
 def build_chat_router() -> APIRouter:
     """造一个只读路由。挂载与否由 `app.py` 按 `CHAT_READ_API` 决定。"""
-    router = APIRouter(prefix="/chat", tags=["chat-history"])
+    router = APIRouter(
+        prefix="/chat",
+        tags=["chat-history"],
+        dependencies=[Depends(require_screen_access)],
+    )
 
     @router.get("/sessions/{user_id}/{session_id}/messages")
     def list_messages(

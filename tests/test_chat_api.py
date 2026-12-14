@@ -124,3 +124,41 @@ def test_read_api_flag_semantics(monkeypatch):
     for value in ("1", "true", "yes", "on"):
         monkeypatch.setenv("CHAT_READ_API", value)
         assert enabled() is True, value
+
+
+# ------------------------------------------------------------ #
+# 鉴权：复用 admin 的两层（require_screen_access）
+# ------------------------------------------------------------ #
+def test_screen_token_required_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCREEN_TOKEN", "s3cr3t")
+    client = _client(tmp_path, monkeypatch)
+    _seed(chat_store.get_store(), "u1", "s1", 2)
+    url = "/chat/sessions/u1/s1/messages"
+
+    assert client.get(url).status_code == 401
+    assert client.get(url, headers={"X-Screen-Token": "wrong"}).status_code == 401
+    ok = client.get(url, headers={"X-Screen-Token": "s3cr3t"})
+    assert ok.status_code == 200
+    assert ok.json()["count"] == 2
+
+
+def test_admin_token_is_enforced_when_configured(tmp_path, monkeypatch):
+    monkeypatch.setenv("SCREEN_TOKEN", "s3cr3t")
+    monkeypatch.setenv("ADMIN_API_TOKEN", "svc-token")
+    client = _client(tmp_path, monkeypatch)
+    _seed(chat_store.get_store(), "u1", "s1", 2)
+    url = "/chat/sessions/u1/s1/messages"
+
+    # 只有页面口令、没有服务令牌 → 401
+    assert client.get(url, headers={"X-Screen-Token": "s3cr3t"}).status_code == 401
+    both = {"X-Screen-Token": "s3cr3t", "X-Admin-Token": "svc-token"}
+    assert client.get(url, headers=both).status_code == 200
+
+
+def test_no_token_required_when_env_unset(tmp_path, monkeypatch):
+    monkeypatch.delenv("SCREEN_TOKEN", raising=False)
+    monkeypatch.delenv("ADMIN_API_TOKEN", raising=False)
+    client = _client(tmp_path, monkeypatch)
+    _seed(chat_store.get_store(), "u1", "s1", 2)
+
+    assert client.get("/chat/sessions/u1/s1/messages").status_code == 200
