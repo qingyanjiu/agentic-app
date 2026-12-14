@@ -67,6 +67,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from typing import Any, Optional
 
@@ -78,6 +79,48 @@ DEFAULT_RETRIEVAL_PATH = "/v1/api_key/datasets/draft"
 DEFAULT_TOP_K = 10
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_SEGMENT_MAX_CHARS = 800
+
+# 近重复判定的 Jaccard 阈值。实测平台滑窗切片之间的重叠在 0.40–0.57
+# （同一章节被切成 10 段，最高一对 0.571），不同章节之间是 0.000 —— 0.5 能合并
+# 明显重复的窗口，又不会碰到内容不同的段。可用 KB_DEDUP_OVERLAP 覆盖。
+DEFAULT_OVERLAP_THRESHOLD = 0.5
+_SENTENCE_SPLIT = re.compile(r"[。；;！？!?\n]+")
+
+
+def _sentences(text: str) -> set[str]:
+    """按句读/换行切成句子集合，用于判断两段是否只是滑窗偏移。
+
+    过短的片段（<8 字）不进集合：它们在任何两段里都容易重合，会把本来
+    不相关的片段判成重复。
+    """
+    return {part.strip() for part in _SENTENCE_SPLIT.split(text) if len(part.strip()) >= 8}
+
+
+def _overlap_threshold() -> float:
+    raw = (os.getenv("KB_DEDUP_OVERLAP") or "").strip()
+    if not raw:
+        return DEFAULT_OVERLAP_THRESHOLD
+    try:
+        return min(max(float(raw), 0.0), 1.0)
+    except ValueError:
+        return DEFAULT_OVERLAP_THRESHOLD
+
+
+def _is_near_duplicate(buckets: set[str], seen: list[set[str]]) -> bool:
+    """句子集合与已保留的任一段 Jaccard >= 阈值 → 视为同一段内容的另一个窗口。"""
+    if not buckets:
+        return False
+    threshold = _overlap_threshold()
+    for previous in seen:
+        if not previous:
+            continue
+        shared = len(buckets & previous)
+        if not shared:
+            continue
+        union = len(buckets | previous)
+        if union and shared / union >= threshold:
+            return True
+    return False
 # 混合检索权重，对应平台界面 Hybrid Search 的「SEMANTIC x / KEYWORD y」；
 # 截图里 SEMANTIC 0.3 / KEYWORD 0.7 就是 KB_VECTOR_WEIGHT=0.3、KB_KEYWORD_WEIGHT=0.7
 DEFAULT_VECTOR_WEIGHT = 1.0
@@ -363,18 +406,20 @@ class KnowledgeHttpClient:
             return EMPTY_HINT
 
         parts: list[str] = []
-        seen: set[str] = set()
+        seen: list[set[str]] = []
         for row in rows:
             if not isinstance(row, dict):
                 continue
             content = str(row.get("content") or "").strip()
             if not content:
                 continue
-            # 平台按滑窗切分，同一段目录/标题会在多条结果里重复出现；
-            # 不去重会让 top_k 名额全被重复片段占满，正文片段永远挤不进来。
-            if content in seen:
+            # 平台按滑窗切分，同一章节会被切成多条**高度重叠**的片段（只是窗口偏移），
+            # 只判"完全相等"挡不住：实测 5 条结果讲的是同一段话，把 top_k 名额全占满，
+            # 真正含答案的片段排不进来。这里按句集合的 Jaccard 判近重复。
+            buckets = _sentences(content)
+            if _is_near_duplicate(buckets, seen):
                 continue
-            seen.add(content)
+            seen.append(buckets)
             if len(content) > self.segment_max_chars:
                 content = content[: self.segment_max_chars] + "…"
             meta = row.get("metadata") or {}
