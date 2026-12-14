@@ -178,13 +178,16 @@ class Router:
         self,
         *,
         classify: Callable[[str], Awaitable[dict]] | None = None,
-        high_confidence: float = 0.75,
-        low_confidence: float = 0.60,
+        high_confidence: float = 0.70,
         cross_hints: tuple[str, ...] = CROSS_DOMAIN_HINTS,
     ) -> None:
         self._classify = classify
+        # 置信度门槛：>= 它走 L1 直连（省掉模型选工具那次往返），低于它才交给 L2。
+        # 实测 13 条典型问法里有 4 条判对但分数偏低（information 0.702、energy 0.723、
+        # meeting 0.732、security 0.745），卡在 0.75 全掉进 L2，白花一次模型调用。
+        # 注意：分类器仍有 2 条判错（security→fire 0.745、device_status→overview 0.764）
+        # 落在同一区间，补完 T2 语料、把这两条修对之后再降才安全。
         self.high_confidence = high_confidence
-        self.low_confidence = low_confidence
         self.cross_hints = cross_hints
 
     # ------------------------------------------------------------------ #
