@@ -21,7 +21,10 @@ def test_long_output_spills_full_text_and_truncates(tmp_path):
     files = list(tmp_path.iterdir())
     assert len(files) == 1
     assert files[0].read_text(encoding="utf-8") == text, "落盘的必须是完整原文"
-    assert str(files[0]) in out, "提示里要给出落盘路径"
+    # 提示里不能出现落盘路径：loop 的工具没有读文件能力，路径对模型没用，
+    # 还会诱发它编造"我已查看完整文件"。路径只进日志给人工排查。
+    assert str(files[0]) not in out, "提示里不该出现落盘路径"
+    assert "已落盘" not in out
 
 
 def test_spill_files_pruned_to_limit(tmp_path, monkeypatch):

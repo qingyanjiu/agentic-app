@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import os
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
@@ -52,11 +53,141 @@ async def _emit_delta(handler: DeltaHandler | None, text: str) -> None:
         await result
 
 
+# ============================================================
+# prompt 预算（T14 缺陷③）
+#
+# L1 直连链路把「工具结果 + 最多 24 条 history」原样拼进一条 user message，
+# 改造前没有任何长度校验。真正的爆点**不是**工具结果（域层 govern 已把单次
+# 输出压到 2000 行 / 50KB），而是 history：清单类回答是 passthrough 直出的，
+# `Session.add_turn` 会把完整清单原文存进 history，而 history 只按**条数**
+# （max_history=12 轮）限制、不限长度；下一轮这些清单又被原样拼进 prompt。
+# 实测：12 轮里混 3 条 500 行清单 → history 6.6 万字符，prompt 7.9 万字符，
+# 是常规场景的 5.3 倍。
+#
+# 更麻烦的是 `validate.compress_tool_messages` 对此无效：它只处理
+# `role == "tool"` 的消息，而 history 里是 assistant 文本（实测压 0 条）。
+#
+# 所以这里补一层：预算按**字符**算（中文约 1.5 字符/token），history 先占一半、
+# 按整轮从最早丢；工具结果拿剩下的额度、按行截断。
+# 只压"发给模型的副本"，`Session.history` 与库里的原文都不动。
+# ============================================================
+
+DEFAULT_PROMPT_BUDGET = 60_000     # 字符，与 validate.DEFAULT_CONTEXT_BUDGET 对齐
+_MIN_PROMPT_BUDGET = 4_000         # 配错也不至于把 prompt 压没
+_HISTORY_SHARE = 0.5               # history 最多占「除 system 外的额度」的一半
+_TOOL_NOTICE_RESERVE = 120         # 给截断提示预留的字符数
+
+
+def prompt_budget() -> int:
+    """单轮 prompt 的字符预算：`LOOP_PROMPT_BUDGET`，默认 60000。"""
+    raw = (os.getenv("LOOP_PROMPT_BUDGET") or "").strip()
+    if not raw:
+        return DEFAULT_PROMPT_BUDGET
+    try:
+        value = int(float(raw))
+    except ValueError:
+        logger.warning(
+            "[composer] LOOP_PROMPT_BUDGET=%r 不是数字，按默认 %s", raw, DEFAULT_PROMPT_BUDGET
+        )
+        return DEFAULT_PROMPT_BUDGET
+    return max(_MIN_PROMPT_BUDGET, value)
+
+
+def _chars(messages: list[dict]) -> int:
+    return sum(len(str(m.get("content") or "")) for m in messages)
+
+
+def _trim_history(history: list[dict], limit: int) -> tuple[list[dict], int, int]:
+    """从最早按整轮（2 条）整块丢，直到不超 limit。
+
+    整块丢而不是一条条删：一轮里 user / assistant 是成对的，只删半轮
+    比删整轮更容易让模型误解「这是谁说的」。
+
+    :return: (保留的 history, 丢掉条数, 丢掉字符数)
+    """
+    kept = list(history or [])
+    dropped = 0
+    dropped_chars = 0
+    while kept and _chars(kept) > limit:
+        cut = 2 if len(kept) >= 2 else 1
+        dropped_chars += _chars(kept[:cut])
+        del kept[:cut]
+        dropped += cut
+    return kept, dropped, dropped_chars
+
+
+def _trim_tool_text(text: str, limit: int) -> tuple[str, bool]:
+    """工具结果超限时保留开头，尽量按整行切。返回 (新文本, 是否截断)。"""
+    text = text or ""
+    if len(text) <= limit:
+        return text, False
+    budget = max(200, limit - _TOOL_NOTICE_RESERVE)
+    head = text[:budget]
+    cut = head.rfind("\n")
+    if cut > budget // 2:          # 能找到行边界就按行切，避免半行
+        head = head[:cut]
+    kept_lines = head.count("\n") + 1
+    total_lines = text.count("\n") + 1
+    notice = (
+        f"\n…[查询结果已截断：原始 {total_lines} 行 / {len(text)} 字符，"
+        f"这里保留前 {kept_lines} 行]"
+    )
+    return head + notice, True
+
+
+def fit_prompt(
+    tool_text: str,
+    history: list[dict] | None,
+    budget: int | None = None,
+) -> tuple[str, list[dict], str]:
+    """把「工具结果 + history」裁进预算。
+
+    :return: (工具文本, history, 说明)。说明为空表示没裁，可直接打日志。
+    """
+    total_budget = int(budget or prompt_budget())
+    room = max(1_000, total_budget - len(COMPOSE_SYSTEM))
+
+    history_kept, dropped, dropped_chars = _trim_history(
+        list(history or []), int(room * _HISTORY_SHARE)
+    )
+    tool_room = max(500, room - _chars(history_kept))
+    tool_kept, trimmed = _trim_tool_text(tool_text, tool_room)
+
+    notes: list[str] = []
+    if dropped:
+        notes.append(f"history 丢最早 {dropped} 条（{dropped_chars} 字符）")
+    if trimmed:
+        notes.append(f"工具结果 {len(tool_text or '')} -> {len(tool_kept)} 字符")
+    return tool_kept, history_kept, "；".join(notes)
+
+
 class Composer:
-    def __init__(self, client: Any, model: str, temperature: float = 0.0) -> None:
+    def __init__(
+        self,
+        client: Any,
+        model: str,
+        temperature: float = 0.0,
+        prompt_budget: int | None = None,
+    ) -> None:
         self.client = client
         self.model = model
         self.temperature = temperature
+        # None = 每次调用现读环境变量（LOOP_PROMPT_BUDGET），便于运行时调整
+        self.prompt_budget = prompt_budget
+
+    def _fit(self, tool_text: str, history: list[dict] | None) -> tuple[str, list[dict]]:
+        """按预算裁剪「发给模型的副本」。
+
+        `Session.history` 与库里的数据都不动——只压这一份 messages。
+        """
+        tool_out, history_out, note = fit_prompt(tool_text, history, self.prompt_budget)
+        if note:
+            logger.info(
+                "[composer] prompt 预算裁剪（预算 %s 字符）：%s",
+                self.prompt_budget or prompt_budget(),
+                note,
+            )
+        return tool_out, history_out
 
     def _messages(self, query: str, tool_text: str, history: list[dict] | None) -> list[dict]:
         messages: list[dict] = [{"role": "system", "content": COMPOSE_SYSTEM}]
@@ -76,6 +207,7 @@ class Composer:
         history: list[dict] | None = None,
         on_delta: DeltaHandler | None = None,
     ) -> str:
+        tool_text, history = self._fit(tool_text, history)
         messages = self._messages(query, tool_text, history)
 
         if on_delta is None:

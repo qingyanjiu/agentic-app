@@ -4,17 +4,21 @@ MCP 返回体经常很大（设备台账、告警列表），直接塞进上下�
 也会让模型在噪声里找不到重点。这里统一做三件事：
 
 1. 超过行数/字节上限就截断；
-2. 完整内容落盘，并把路径写进提示，模型需要细节时可以再读；
+2. 完整内容落盘**仅供人工排查**，路径只写日志、不进提示（loop 的工具没有读文件能力，
+   把路径塞给模型既占 token，又可能诱发它编造"我已查看完整文件"）；
 3. 截断方向可选：head（结构化列表，保留开头）或 tail（日志/命令输出，保留结尾）。
 
 阈值和 pi 的 truncate 保持一致：2000 行 / 50KB。
 """
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import time
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 MAX_LINES = 2000
 MAX_BYTES = 50 * 1024
@@ -111,8 +115,15 @@ def govern(
 
     path = _spill(text, label, spill_dir)
     direction = "前" if mode == "head" else "后"
+    # 路径只进日志，不进提示：loop 的 35 个工具全是 MCP 业务接口，没有任何
+    # 读文件能力（全仓无 read_file）。把路径告诉模型既白占 token，又可能诱发
+    # 它编造「我已查看完整文件」。落盘仍然保留，给人排查用。
+    logger.info(
+        "[govern] %s 输出已截断（原始 %s 行 / %s 字节），完整内容落盘仅供排查: %s",
+        label, total_lines, total_bytes, path,
+    )
     notice = (
         f"\n\n[输出已截断：原始 {total_lines} 行 / {total_bytes} 字节，"
-        f"这里保留{direction} {_count_lines(body)} 行；完整内容已落盘：{path}]"
+        f"这里保留{direction} {_count_lines(body)} 行]"
     )
     return body + notice
