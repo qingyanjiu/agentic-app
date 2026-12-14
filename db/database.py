@@ -255,7 +255,39 @@ def init_schema(kind: str = KIND_MAIN, path: str | None = None) -> None:
             models.TopologyProbe.__table__,
             models.RuntimeConfig.__table__,
         ]
-    models.Base.metadata.create_all(bind=get_engine(kind, path), tables=tables)
+    engine = get_engine(kind, path)
+    models.Base.metadata.create_all(bind=engine, tables=tables)
+    if kind == KIND_CHAT:
+        _ensure_chat_columns(engine)
+
+
+def _ensure_chat_columns(engine: Engine) -> None:
+    """老库补列（`create_all` 不会给已存在的表加列）。
+
+    目前只有一处：`chat_sessions.title`（会话标题，2026-12-14 加）。
+    DDL 用两方言通用写法：`VARCHAR(64) NOT NULL DEFAULT ''`（`TEXT` 在 MySQL
+    上不能带默认值）。
+    """
+    from sqlalchemy import inspect, text
+
+    try:
+        columns = {c["name"] for c in inspect(engine).get_columns("chat_sessions")}
+    except Exception as exc:  # 表都还没有（理论上 create_all 刚建过）
+        logger.warning("[db] 读 chat_sessions 结构失败，跳过补列: %s", exc)
+        return
+    if "title" in columns:
+        return
+    try:
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "ALTER TABLE chat_sessions "
+                    "ADD COLUMN title VARCHAR(64) NOT NULL DEFAULT ''"
+                )
+            )
+        logger.info("[db] chat_sessions 已补列 title（老库升级）")
+    except Exception as exc:
+        logger.warning("[db] chat_sessions 补列 title 失败: %s", exc)
 
 
 def reset_for_tests() -> None:

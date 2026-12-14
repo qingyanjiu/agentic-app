@@ -98,6 +98,71 @@ def _resolve_history_messages() -> int:
         return DEFAULT_HISTORY_MESSAGES
 
 
+# ============================================================
+# 会话标题（T21 的 first_message 档）：从首条 user 消息派生
+# ============================================================
+TITLE_MAX_CHARS = 20
+# 常见口语前缀；长的排前面（"请帮我" 要在 "请" 之前命中）
+_TITLE_PREFIXES = (
+    "请帮我", "帮我查一下", "请问一下", "帮我", "帮忙", "请问", "麻烦",
+    "我想知道", "我想问", "查一下", "查询一下", "查查", "看一下", "看看",
+    "给我", "我要", "我想", "能不能", "可以",
+)
+
+
+def derive_title(text: str, limit: int = TITLE_MAX_CHARS) -> str:
+    """取首条 user 消息生成会话标题：去口语前缀、折叠空白、截断到 limit 字。
+
+    例：「帮我查一下 5 楼有哪些监控设备」→「5 楼有哪些监控设备」。
+    去掉前缀后为空（比如用户只说了「帮我」）就退回原文，不产生空标题。
+    超长时截到 limit 字并补一个省略号。
+    """
+    raw = " ".join((text or "").split())
+    if not raw:
+        return ""
+    s = raw
+    changed = True
+    while changed:
+        changed = False
+        for prefix in _TITLE_PREFIXES:
+            if s.startswith(prefix):
+                rest = s[len(prefix):].lstrip(" ，,、。.！!？?")
+                if rest:
+                    s = rest
+                    changed = True
+                    break
+    if len(s) > limit:
+        s = s[:limit].rstrip() + "…"
+    return s
+
+
+def _touch_session(session, user_id: str, session_id: str, rows: list, now: float) -> None:
+    """维护 `chat_sessions` 行：标题（首条 user 消息派生）+ `updated_at`（最后消息时间）。
+
+    会话行 `save_pending()` 也会写，两处都按"没有就建"处理；这里只补空标题，
+    已有标题不再改写。
+    """
+    row = session.get(ChatSession, (user_id, session_id))
+    first_user = next(
+        (m.content for m in rows if m.role == "user" and (m.content or "").strip()), ""
+    )
+    if row is None:
+        session.add(
+            ChatSession(
+                user_id=user_id,
+                session_id=session_id,
+                pending=None,
+                title=derive_title(first_user) if first_user else "",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        return
+    if not row.title and first_user:
+        row.title = derive_title(first_user)
+    row.updated_at = now
+
+
 class ChatStore:
     """对话历史存储。方法都是同步的（单条 insert/select，毫秒级以内）。"""
 
@@ -244,6 +309,7 @@ class ChatStore:
         try:
             with database.session_scope(database.KIND_CHAT, self.path) as session:
                 session.add_all(rows)
+                _touch_session(session, user_id, session_id, rows, now)
         except Exception as exc:
             logger.warning("[chat-store] 写入历史失败（本轮只留内存）: %s", exc)
             return 0
@@ -305,7 +371,8 @@ class ChatStore:
                     )
                 else:
                     row.pending = payload
-                    row.updated_at = now
+                    # 不动 updated_at：它是"最后一条消息时间"（会话列表排序用），
+                    # 只由 append_messages 更新。
         except Exception as exc:
             logger.warning("[chat-store] 追问态写入失败（忽略）: %s", exc)
 

@@ -79,6 +79,9 @@ class ChatSession(Base):
     user_id = Column(String(64), primary_key=True)
     session_id = Column(String(64), primary_key=True)
     pending = Column(Text, nullable=True)
+    # 会话标题：由首条 user 消息派生（去口语前缀 + 截 20 字），见 chat_store.derive_title。
+    # 空串 = 还没有标题（这轮没有 user 消息，或老库还没回填）。
+    title = Column(String(64), nullable=False, default="")
     created_at = Column(Float(precision=53), nullable=False)
     updated_at = Column(Float(precision=53), nullable=False)
 

@@ -31,7 +31,7 @@
 | T18 | **loop/graph 解耦（删 legacy）** | — | — | — | ✅ 已完成（graph/ 已整体删除，见第 7 节） |
 | T19 | **楼层级监控画面能力**（场景侧 `scene` 只有单点位 tag） | P2 | 待评估 | 与场景/UE 侧确认 | 中 |
 | T20 | **skill 化改造**（域内口径交给 skill，router 保留兜底，见 `docs/loop-agent-skill方案.md`） | P2 | P0 半天 / P1 1 天 | 无（与 T18 可并行） | 中 |
-| T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩半天（只需接口 + 标题） | `chat_sessions` 表已建 ✅（含 `created_at`/`updated_at`）；读消息接口已完成 ✅（`chat_api.py`，默认不挂载） | 中 |
+| T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩会话列表接口 | ✅ 会话标题已做（`first_message` 档：`chat_sessions.title` + `chat_store.derive_title`，2026-12-14）；✅ `chat_sessions` 表已建；✅ 读消息接口（`chat_api.py`，已接 admin 鉴权 + sidecar 代理）；**缺**：`GET /chat/sessions?user_id=` 列表接口 | 中 |
 | T22 | **追问态落盘（pending）**（刷新/重启后「第三个」还能对上候选，见第 12 节） | — | — | — | ✅ 已完成（`chat_sessions.pending`，2026-12-14，实施偏差见 12.5） |
 
 **顺序建议**：T1 → 等业务语料（T2）→ T3 → T4 → 用 T1 数据决定是否做 T5。
@@ -717,35 +717,35 @@ if state and (time.time() - state.last_update_time) > self.timeout:
 所以"点进历史会话把气泡画出来"这块后端已经齐了，缺的是会话列表与标题。
 
 现在有两张表：`chat_messages` + `chat_sessions`。`chat_sessions` 是 2026-12-14 做 T22
-（追问态落盘）时建的，已有主键 `(user_id, session_id)` 与 `pending` / `created_at` /
-`updated_at` 三列（见 `db/models.py:ChatSession`、架构文档 §9.1.1）。
+（追问态落盘）时建的，已有主键 `(user_id, session_id)` 与 `pending` / `title` /
+`created_at` / `updated_at`（见 `db/models.py:ChatSession`、架构文档 §9.1.1）。
+`title` 已于 2026-12-14 加上并生效（`first_message` 档，见 11.3），
+`updated_at` 也已改成"最后一条消息时间"（`append_messages()` 刷新，`save_pending()` 不动它）。
 
-缺的是给**会话列表**用的列与索引，`updated_at` 的语义也要改（现在只在追问态写入时刷新，
-要改成"最后一条消息时间"）：
+缺的是**会话列表接口**用的列与索引：
 
 ```sql
 -- 已有：user_id / session_id / pending / created_at / updated_at（主键 user_id+session_id）
-ALTER TABLE chat_sessions ADD COLUMN title        TEXT    NOT NULL DEFAULT '';   -- 展示名；空串 = 还没生成
-ALTER TABLE chat_sessions ADD COLUMN title_source TEXT    NOT NULL DEFAULT '';   -- first_message / llm / manual
-ALTER TABLE chat_sessions ADD COLUMN msg_count    INTEGER NOT NULL DEFAULT 0;    -- 列表显示"12 轮"用，避免聚合
+-- 已有：user_id / session_id / pending / title / created_at / updated_at（主键 user_id+session_id）
+ALTER TABLE chat_sessions ADD COLUMN title_source TEXT    NOT NULL DEFAULT '';   -- first_message / llm / manual（可选）
+ALTER TABLE chat_sessions ADD COLUMN msg_count    INTEGER NOT NULL DEFAULT 0;    -- 列表显示"12 轮"用；几十个会话也可以实时 count
 CREATE INDEX IF NOT EXISTS idx_sessions_user
     ON chat_sessions (user_id, updated_at DESC);
 ```
 
-（落到 `db/models.py` 时用 SQLAlchemy 声明，别手写 DDL；MySQL 侧 `title` 用 `String(n)`，
-`TEXT` 不能带默认值。）
+（落到 `db/models.py` 时用 SQLAlchemy 声明，别手写 DDL；MySQL 侧 `title` / `title_source`
+用 `String(n)`，`TEXT` 不能带默认值。老库补列见 `db/database.py:_ensure_chat_columns`。）
 
-写入点：`append_messages()` 里同事务 `INSERT ... ON CONFLICT DO UPDATE`
-（刷新 `updated_at`、累加 `msg_count`），首次写入且 `title` 为空时落一条候选标题。
-注意 `save_pending()` 现在也会 `upsert` 这几行，两处对 `updated_at` 的语义要对齐。
+写入点：`append_messages()` 里同事务建/更新会话行（`_touch_session`：标题只在为空时补、
+`updated_at` 刷新）；`save_pending()` 只改 `pending` 列。
 
 ### 11.3 标题怎么来（三档，先做第 1 档）
 
 | 策略 | 做法 | 成本 | 取舍 |
 |---|---|---|---|
-| ① 首条消息截断 | 取该会话第一条 user 消息，去掉口语前缀后截 20 字 | 0 | 够用、可预期、可测；问句截断也看得懂 |
+| ① 首条消息截断 ✅ **已实施（2026-12-14）** | 取该会话第一条 user 消息，去掉口语前缀后截 20 字 | 0 | 够用、可预期、可测；问句截断也看得懂。实现：`chat_store.derive_title()`，写进 `chat_sessions.title`（`append_messages()` 首次写入时算，之后不再改写） |
 | ② 模型总结 | 首轮结束后异步调一次小模型："用 8 个字概括这次对话" | 1 次调用/会话 | 更自然，但要防失败、防拖慢首轮，且要有回退 |
-| ③ 混合（推荐最终形态） | 先落 ①，后台升级成 ②，`title_source` 标 `llm`；失败保留 ① | 同上 | 首字延迟不变，体验最好 |
+| ③ 混合（推荐最终形态） | 先落 ①，后台升级成 ②，`title_source` 标 `llm`；失败保留 ① | 同上 | 首字延迟不变，体验最好。① 已上线，② 未做 |
 
 硬约束：标题生成必须在后台任务里做，不能挡住首轮回答（首字延迟是这套系统的核心竞争力）。
 

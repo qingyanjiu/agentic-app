@@ -80,6 +80,7 @@ def test_chat_sessions_table_is_created(tmp_path, monkeypatch):
         "user_id",
         "session_id",
         "pending",
+        "title",
         "created_at",
         "updated_at",
     ]
@@ -288,8 +289,9 @@ def test_restore_pending_ignores_unknown_shape(tmp_path, monkeypatch):
     conn = sqlite3.connect(store.path)
     try:
         conn.execute(
-            "insert into chat_sessions (user_id, session_id, pending, created_at, updated_at)"
-            " values ('u1', 's1', ?, 1.0, 1.0)",
+            "insert into chat_sessions"
+            " (user_id, session_id, pending, title, created_at, updated_at)"
+            " values ('u1', 's1', ?, '', 1.0, 1.0)",
             (json.dumps({"unexpected_field": 1}),),
         )
         conn.commit()
