@@ -31,8 +31,8 @@
 | T18 | **loop/graph 解耦（删 legacy）** | — | — | — | ✅ 已完成（graph/ 已整体删除，见第 7 节） |
 | T19 | **楼层级监控画面能力**（场景侧 `scene` 只有单点位 tag） | P2 | 待评估 | 与场景/UE 侧确认 | 中 |
 | T20 | **skill 化改造**（域内口径交给 skill，router 保留兜底，见 `docs/loop-agent-skill方案.md`） | P2 | P0 半天 / P1 1 天 | 无（与 T18 可并行） | 中 |
-| T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩 1 天（会话表 + 标题） | 读接口已完成 ✅（`chat_api.py`，默认不挂载）；历史已落盘 ✅ | 中 |
-| T22 | **追问态落盘（pending）**（刷新/重启后「第三个」还能对上候选，见第 12 节） | P2 | 半天 | 与 T21 的 `chat_sessions` 表一起做 | 中 |
+| T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩半天（只需接口 + 标题） | `chat_sessions` 表已建 ✅（含 `created_at`/`updated_at`）；读消息接口已完成 ✅（`chat_api.py`，默认不挂载） | 中 |
+| T22 | **追问态落盘（pending）**（刷新/重启后「第三个」还能对上候选，见第 12 节） | — | — | — | ✅ 已完成（`chat_sessions.pending`，2026-12-14，实施偏差见 12.5） |
 
 **顺序建议**：T1 → 等业务语料（T2）→ T3 → T4 → 用 T1 数据决定是否做 T5。
 
@@ -716,28 +716,28 @@ if state and (time.time() - state.last_update_time) > self.timeout:
 `CHAT_READ_API=1` 才注册；带 `before_id` 游标翻页、`has_more`、正序返回）。
 所以"点进历史会话把气泡画出来"这块后端已经齐了，缺的是会话列表与标题。
 
-现在只有 `chat_messages` 一张表，`(user_id, session_id)` 可以从表里 `GROUP BY` 出来，
-但标题、最后一条消息时间、消息数每次聚合太浪费，而标题又必须持久化（模型总结有成本）。
+现在有两张表：`chat_messages` + `chat_sessions`。`chat_sessions` 是 2026-12-14 做 T22
+（追问态落盘）时建的，已有主键 `(user_id, session_id)` 与 `pending` / `created_at` /
+`updated_at` 三列（见 `db/models.py:ChatSession`、架构文档 §9.1.1）。
 
-建议加一张会话表（在 `memory/chat_store.py` 里加 schema + 方法，不动 `chat_messages`）：
+缺的是给**会话列表**用的列与索引，`updated_at` 的语义也要改（现在只在追问态写入时刷新，
+要改成"最后一条消息时间"）：
 
 ```sql
-CREATE TABLE IF NOT EXISTS chat_sessions (
-    user_id      TEXT NOT NULL,
-    session_id   TEXT NOT NULL,
-    title        TEXT NOT NULL DEFAULT '',   -- 展示名；空串 = 还没生成
-    title_source TEXT NOT NULL DEFAULT '',   -- first_message / llm / manual
-    created_at   REAL NOT NULL,
-    updated_at   REAL NOT NULL,              -- 最后一条消息时间，列表排序用
-    msg_count    INTEGER NOT NULL DEFAULT 0, -- 列表显示"12 轮"用，避免聚合
-    PRIMARY KEY (user_id, session_id)
-);
+-- 已有：user_id / session_id / pending / created_at / updated_at（主键 user_id+session_id）
+ALTER TABLE chat_sessions ADD COLUMN title        TEXT    NOT NULL DEFAULT '';   -- 展示名；空串 = 还没生成
+ALTER TABLE chat_sessions ADD COLUMN title_source TEXT    NOT NULL DEFAULT '';   -- first_message / llm / manual
+ALTER TABLE chat_sessions ADD COLUMN msg_count    INTEGER NOT NULL DEFAULT 0;    -- 列表显示"12 轮"用，避免聚合
 CREATE INDEX IF NOT EXISTS idx_sessions_user
     ON chat_sessions (user_id, updated_at DESC);
 ```
 
+（落到 `db/models.py` 时用 SQLAlchemy 声明，别手写 DDL；MySQL 侧 `title` 用 `String(n)`，
+`TEXT` 不能带默认值。）
+
 写入点：`append_messages()` 里同事务 `INSERT ... ON CONFLICT DO UPDATE`
 （刷新 `updated_at`、累加 `msg_count`），首次写入且 `title` 为空时落一条候选标题。
+注意 `save_pending()` 现在也会 `upsert` 这几行，两处对 `updated_at` 的语义要对齐。
 
 ### 11.3 标题怎么来（三档，先做第 1 档）
 
@@ -783,7 +783,7 @@ DELETE /chat/sessions/{user_id}/{session_id}                     # 删除（连 
 
 ---
 
-## 12. T22 追问态落盘（pending）—— 结论已定，未实施
+## 12. T22 追问态落盘（pending）—— ✅ 已实施（2026-12-14，见 12.5）
 
 ### 12.1 现在丢了什么
 
@@ -828,3 +828,23 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 - 超过 `PENDING_TTL` 再答「第三个」→ 当作没有 pending，重新问一遍（不是报错）；
 - 场景控制追问在刷新后不会被自动恢复（宁可重问）；
 - 回答完立刻清空 → 库里 `pending_json` 也跟着清空。
+
+### 12.5 实际实现（2026-12-14）与上面方案的偏差
+
+落在 `db/models.py:ChatSession` + `memory/chat_store.py`（`save_pending` / `load_pending`）
+  `agent/loop/ws_bridge.py`（`restore_pending` / `persist_pending`），完整描述见架构文档 §9.1.1。
+
+| 原方案（12.3） | 实际做的 | 原因 |
+|---|---|---|
+| 列 `pending_json` + `pending_at` | 一列 `pending`（JSON）+ `updated_at` | 两个时间列够用，`updated_at` 本来就要给清理用 |
+| `PENDING_TTL` 900s 时间窗 | **未做**：恢复窗口 = 行存活期（`CHAT_RETENTION_DAYS` 默认 30 天） | 简化；要收紧就按 `updated_at` 判 |
+| `pending_json` 8KB 上限 | **未做** | `Pending` 只有 5 个短字段（候选设备清单不在这份结构里） |
+| 恢复日志打 `candidates=N（x 秒前）` | 只打 `tool=` | 少一段拼接 |
+| 只恢复 `router.Pending`，不恢复场景 `IntentState` | ✅ 一致 | — |
+
+实现时顺带产生的差异：
+
+- **每会话每进程只读一次库**（`Session.pending_loaded` 标记），不是"和历史一起读" ——
+  追问态为空是常态，跟着历史走会让没有追问态的轮次反复查库；
+- `delete_session()` 与 `prune()` 会把会话行一起清（按 `updated_at`）；
+- 场景追问态（`IntentState`）仍未落库，与 12.2「不要恢复」一致。
