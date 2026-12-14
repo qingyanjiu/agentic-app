@@ -11,19 +11,22 @@
 """
 from __future__ import annotations
 
+import asyncio
+from types import SimpleNamespace as NS
+
 import pytest
 
+from agent.loop import DomainSpec, LoopAgent, ToolRegistry
 from agent.loop.composer import (
     COMPOSE_SYSTEM,
     DEFAULT_PROMPT_BUDGET,
     Composer,
     _trim_history,
     _trim_tool_text,
+    fit_history,
     fit_prompt,
     prompt_budget,
 )
-
-
 def _rounds(n: int, chars: int = 100) -> list[dict]:
     """造 n 轮（2n 条）history。"""
     out: list[dict] = []
@@ -209,3 +212,108 @@ def test_prompt_never_exceeds_budget(budget):
     tool_out, history_out, _ = fit_prompt(tool, history, budget)
     total = len(COMPOSE_SYSTEM) + _chars(history_out) + len(tool_out) + 40
     assert total <= budget
+
+
+# ============================================================
+# fit_history：L2 复用的那段（只压 history，返回剩余额度）
+# ============================================================
+
+def test_fit_history_returns_remaining_budget():
+    history = _rounds(2, chars=20)
+    kept, remaining, note = fit_history(history, budget=10_000, reserved=1_000)
+    assert note == ""
+    assert kept == history
+    assert remaining == 10_000 - 1_000 - _chars(history)
+
+
+def test_fit_history_reserved_hurts_more():
+    """reserved 越大（system 越长），history 能留的越少、剩余额度也越小。"""
+    history = _rounds(12, chars=1_000)
+    kept_small, remaining_small, _ = fit_history(history, budget=10_000, reserved=500)
+    kept_big, remaining_big, _ = fit_history(history, budget=10_000, reserved=6_000)
+    assert len(kept_big) < len(kept_small)
+    assert remaining_big < remaining_small
+
+
+def test_fit_history_share_controls_split():
+    """share 越大，history 能占的额度越多。"""
+    history = _rounds(12, chars=1_000)
+    kept_half, _, _ = fit_history(history, budget=10_000, reserved=0, share=0.5)
+    kept_most, _, _ = fit_history(history, budget=10_000, reserved=0, share=0.9)
+    assert _chars(kept_most) >= _chars(kept_half)
+
+
+def test_fit_history_remaining_has_floor():
+    """额度被 system 吃满时 remaining 仍有下限，别让 compress 拿到 0 把结果清空。"""
+    _, remaining, _ = fit_history(_rounds(1, chars=10), budget=2_000, reserved=5_000)
+    assert remaining >= 500
+
+
+def test_fit_history_negative_reserved_is_clamped():
+    kept, remaining, _ = fit_history(_rounds(1, chars=10), budget=5_000, reserved=-999)
+    assert kept and remaining > 0
+
+
+# ============================================================
+# L2：LoopAgent 组装时用同一份预算（history 先裁，剩余给工具消息）
+# ============================================================
+
+class _RecordingClient:
+    """记录每次请求的 messages；永远返回一条普通回答（不带 tool_calls）。"""
+
+    def __init__(self):
+        self.calls: list[dict] = []
+        recorder = self
+
+        class _Completions:
+            async def create(self, **kwargs):
+                recorder.calls.append(kwargs)
+                return NS(
+                    choices=[
+                        NS(
+                            message=NS(content="好的", tool_calls=None),
+                            finish_reason="stop",
+                        )
+                    ]
+                )
+
+        self.chat = NS(completions=_Completions())
+
+
+def _make_agent(client, system_chars: int = 2_000, **kwargs) -> LoopAgent:
+    registry = ToolRegistry()
+    registry.add_domain(DomainSpec(name="demo", description="演示域", tools=[]))
+    return LoopAgent(
+        client=client,
+        model="x",
+        registry=registry,
+        system_prompt="S" * system_chars,
+        stream=False,          # 假 client 不支持流式
+        **kwargs,
+    )
+
+
+def test_loop_agent_trims_history_before_calling_model(monkeypatch):
+    monkeypatch.setenv("LOOP_PROMPT_BUDGET", "8000")
+    client = _RecordingClient()
+    agent = _make_agent(client)
+    history = _rounds(12, chars=800)          # 24 条 ≈ 2 万字符，远超 8000
+    asyncio.run(agent.run("5楼设备正常吗", history=history))
+    sent = client.calls[0]["messages"]
+    total = sum(len(m["content"]) for m in sent)
+    assert total <= 8_000, f"实际 {total}"
+    assert sent[0]["role"] == "system"
+    assert sent[-1]["content"] == "5楼设备正常吗"
+    assert len(sent) < len(history) + 2, "history 应被裁掉一部分"
+
+
+def test_loop_agent_keeps_history_when_small(monkeypatch):
+    monkeypatch.setenv("LOOP_PROMPT_BUDGET", "60000")
+    client = _RecordingClient()
+    agent = _make_agent(client)
+    history = _rounds(2, chars=50)
+    asyncio.run(agent.run("在吗", history=history))
+    sent = client.calls[0]["messages"]
+    # system + 4 条 history + 1 条 user
+    assert len(sent) == 1 + len(history) + 1
+    assert [m["content"] for m in sent[1:-1]] == [m["content"] for m in history]

@@ -135,27 +135,52 @@ def _trim_tool_text(text: str, limit: int) -> tuple[str, bool]:
     return head + notice, True
 
 
+def fit_history(
+    history: list[dict] | None,
+    *,
+    budget: int | None = None,
+    reserved: int = 0,
+    share: float = _HISTORY_SHARE,
+) -> tuple[list[dict], int, str]:
+    """只压 history，返回 (保留的 history, 还剩多少额度给别的内容, 说明)。
+
+    `reserved` 是 history 之外已经占用的字符（system 提示 + 本轮问题）。
+    由调用方传而不是在这里算：L1 的 system 是 `COMPOSE_SYSTEM`（约 300 字符），
+    L2 的 system 带工具概览、通常好几千，写死一个值必错一边。
+
+    `share` 是 history 能占「剩余额度」的比例（默认一半）：留另一半给本轮的
+    查询结果 / 工具消息，否则历史会把额度吃光、当前问题反而没地方放。
+
+    返回的第二个值是**剩余额度**，L2 会把它当 `compress_tool_messages` 的
+    budget —— 一份预算分两段，不是两个独立预算。
+    """
+    total_budget = int(budget or prompt_budget())
+    reserved = max(0, int(reserved))
+    room = max(1_000, total_budget - reserved)
+    kept, dropped, dropped_chars = _trim_history(
+        list(history or []), int(room * share)
+    )
+    remaining = max(500, total_budget - reserved - _chars(kept))
+    note = f"history 丢最早 {dropped} 条（{dropped_chars} 字符）" if dropped else ""
+    return kept, remaining, note
+
+
 def fit_prompt(
     tool_text: str,
     history: list[dict] | None,
     budget: int | None = None,
 ) -> tuple[str, list[dict], str]:
-    """把「工具结果 + history」裁进预算。
+    """把「工具结果 + history」裁进预算（L1 用）。
 
     :return: (工具文本, history, 说明)。说明为空表示没裁，可直接打日志。
     """
     total_budget = int(budget or prompt_budget())
-    room = max(1_000, total_budget - len(COMPOSE_SYSTEM))
-
-    history_kept, dropped, dropped_chars = _trim_history(
-        list(history or []), int(room * _HISTORY_SHARE)
+    history_kept, remaining, note = fit_history(
+        history, budget=total_budget, reserved=len(COMPOSE_SYSTEM)
     )
-    tool_room = max(500, room - _chars(history_kept))
-    tool_kept, trimmed = _trim_tool_text(tool_text, tool_room)
+    tool_kept, trimmed = _trim_tool_text(tool_text, remaining)
 
-    notes: list[str] = []
-    if dropped:
-        notes.append(f"history 丢最早 {dropped} 条（{dropped_chars} 字符）")
+    notes: list[str] = [note] if note else []
     if trimmed:
         notes.append(f"工具结果 {len(tool_text or '')} -> {len(tool_kept)} 字符")
     return tool_kept, history_kept, "；".join(notes)

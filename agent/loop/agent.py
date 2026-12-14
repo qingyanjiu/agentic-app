@@ -29,6 +29,7 @@ from openai import AsyncOpenAI
 
 from memory.intent_usage_store import record_intent_call
 
+from .composer import fit_history, prompt_budget
 from .env import env_positive_float
 from .registry import ToolRegistry
 from .types import LoopEvent, LoopResult, ToolOutcome, ToolTimeoutError, parse_args
@@ -244,8 +245,21 @@ class LoopAgent:
         handler = on_event or self.on_event
         logger.info(f"[loop] 提问：{user_input}")
 
+        # 组装前先给 history 一次预算，再用**剩余额度**做工具消息压缩：
+        # 一份预算分两段（system + 本轮问题先扣掉），不是两个独立预算 ——
+        # 否则 fit_history 与 compress_tool_messages 各按满额判，加起来会超。
+        reserved = len(self.system_prompt) + len(user_input)
+        history_kept, remaining, trim_note = fit_history(
+            history, budget=prompt_budget(), reserved=reserved
+        )
+        if trim_note:
+            logger.info(f"[loop] prompt 预算裁剪：{trim_note}")
+        # 工具消息的额度取「构造参数」与「剩余额度」的更小值：前者是调用方显式设的
+        # 上限（T12 预留的可调项），后者保证整轮不超总预算。
+        tool_budget = min(self.context_budget, remaining)
+
         messages: list[dict] = [{"role": "system", "content": self.system_prompt}]
-        messages.extend(history or [])
+        messages.extend(history_kept)
         messages.append({"role": "user", "content": user_input})
 
         tools = self.registry.to_openai_tools()
@@ -259,7 +273,7 @@ class LoopAgent:
                 return await self._aborted(handler, messages, executed, steps)
 
             # 工具结果总量超预算时，压缩最早的长结果（不调模型）
-            compressed = compress_tool_messages(messages, self.context_budget)
+            compressed = compress_tool_messages(messages, tool_budget)
             if compressed:
                 logger.info(f"[loop] 上下文压缩：{compressed} 条工具结果")
 
