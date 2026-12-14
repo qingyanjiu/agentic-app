@@ -129,6 +129,10 @@ def build_spec(server: str, tool, toolbox: McpToolbox) -> ToolSpec:
     schema = dict(getattr(tool, "inputSchema", None) or {})
     schema.setdefault("type", "object")
     schema.setdefault("properties", {})
+    # 多传的参数会被 Java 静默忽略、退回默认口径，返回一个看起来合理但范围错了的
+    # 结果；闭掉之后 validate_args 能把它当错误回给模型，让模型自己改。
+    # 模型看到的就是这份 schema，不会误伤 Java 侧 @JsonProperty 别名的字段。
+    schema.setdefault("additionalProperties", False)
     mcp_name = getattr(tool, "name", "")
     label = f"{server}_{mcp_name.split(':')[-1]}"
 

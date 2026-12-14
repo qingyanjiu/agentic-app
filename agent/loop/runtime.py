@@ -106,6 +106,8 @@ class McpToolbox:
         )
         self._sessions: dict[str, ClientSession] = {}
         self._stacks: dict[str, AsyncExitStack] = {}
+        # (server, tool) → Java 侧 inputSchema 的入参名；探测失败不写缓存
+        self._param_names: dict[tuple[str, str], set[str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------ #
@@ -207,6 +209,50 @@ class McpToolbox:
         result = await asyncio.wait_for(session.list_tools(), self.timeout)
         return list(getattr(result, "tools", None) or [])
 
+
+    async def java_param_names(self, server: str, tool_name: str) -> set[str] | None:
+        """Java 侧这个工具声明的入参名（`inputSchema.properties`）。
+
+        取不到（MCP 不可达 / 工具不在列表里）返回 None，调用方据此跳过校验 ——
+        参数探测失败不能把正常调用拦掉。
+        """
+        key = (server, tool_name)
+        cached = self._param_names.get(key)
+        if cached is not None:
+            return cached
+        try:
+            tools = await self.tool_schemas(server)
+        except Exception as exc:
+            logger.debug(f"[mcp] 取 {server}/{tool_name} 参数表失败，跳过参数校验：{exc}")
+            return None
+        for tool in tools:
+            if getattr(tool, "name", "") == tool_name:
+                props = (getattr(tool, "inputSchema", None) or {}).get("properties") or {}
+                names = set(props.keys())
+                self._param_names[key] = names
+                return names
+        return None
+
+    async def _warn_unknown_params(
+        self, server: str, tool_name: str, payload: dict
+    ) -> None:
+        """本地拼的参数名和 Java 声明不一致时告警（只告警，不改下发内容）。
+
+        Java 会静默忽略不认识的参数、退回默认口径，返回一个看起来合理但范围错了的
+        结果 —— 启动不报错、调用也不报错。这条日志是唯一的线索。
+        """
+        if not payload:
+            return
+        names = await self.java_param_names(server, tool_name)
+        if not names:
+            return
+        unknown = [key for key in payload if key not in names]
+        if unknown:
+            logger.warning(
+                f"[mcp] {server}/{tool_name} 不接受参数 {unknown}"
+                f"（Java 声明：{sorted(names)}），这些参数会被忽略"
+            )
+
     async def call(self, server: str, tool_name: str, args: dict | None = None) -> str:
         """调用一个 MCP 工具并返回文本。
 
@@ -214,6 +260,7 @@ class McpToolbox:
         - 业务错误（CallToolResult.isError）：不重试，抛 RuntimeError 交给上层转 is_error。
         """
         payload = args or {}
+        await self._warn_unknown_params(server, tool_name, payload)
         session = await self._session_for(server)
 
         try:
