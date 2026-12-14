@@ -1,7 +1,9 @@
 import os
 import time
-from typing import Dict, Optional
+from typing import Optional
 from dataclasses import dataclass, field
+
+from cachetools import TTLCache
 
 # ============================================================
 # 意图状态数据类
@@ -41,14 +43,34 @@ class IntentState:
 # 会话状态管理器
 # 负责按 user_id + session_id 保存和读取多轮对话状态
 # ============================================================
+DEFAULT_MAX_SESSIONS = 2000
+
+
+def _state_maxsize() -> int:
+    """会话状态池上限：默认 2000，SESSION_STATE_MAX 覆盖。"""
+    raw = (os.getenv("SESSION_STATE_MAX") or "").strip()
+    if not raw:
+        return DEFAULT_MAX_SESSIONS
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return DEFAULT_MAX_SESSIONS
+
+
 class SessionStateManager:
-    def __init__(self, timeout: float = 300.0):
+    def __init__(self, timeout: float = 300.0, maxsize: int | None = None):
+        """初始化状态管理器。
+
+        :param timeout: 空闲过期时间（秒），到期自动淘汰
+        :param maxsize: 最多保留的会话状态数，超出按 LRU 淘汰；
+                        默认 DEFAULT_MAX_SESSIONS，可用 SESSION_STATE_MAX 覆盖
         """
-        初始化状态管理器
-        :param timeout: 状态过期时间，单位秒，默认 300 秒（5 分钟）
-        """
-        # key 为 user_id:session_id，value 为 IntentState
-        self.states: Dict[str, IntentState] = {}
+        # 用 TTLCache 而不是裸 dict：原来只在 get() 里顺手清当前 key，
+        # 过期后再没人访问的会话就永远留在内存里（TODO T16 的泄漏）。
+        # set() 每次写入都会重置计时，与"空闲 timeout 秒才过期"的语义一致。
+        self.states: TTLCache = TTLCache(
+            maxsize=maxsize or _state_maxsize(), ttl=timeout
+        )
         self.timeout = timeout
     
     def _key(self, user_id: str, session_id: str) -> str:
