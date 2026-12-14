@@ -66,6 +66,10 @@ class PipelineResult:
     # 逐次调用明细见 t_intent_call。
     domain: str = ""
     query_type: str = ""
+    # 本轮没拿到可用结果（模型调用失败 / 工具报错 / L2 步数用尽）。
+    # 这类文本不能进对话历史：库里留下"模型调用失败：...""查询失败：..."
+    # 之后，下一轮还原时模型会把错误话术当既有事实，接着编。
+    failed: bool = False
 
     def to_dict(self) -> dict:
         data = {
@@ -74,6 +78,7 @@ class PipelineResult:
             "stop_reason": self.stop_reason,
             "tool_calls": self.tool_calls,
             "escalated": self.escalated,
+            "failed": self.failed,
         }
         if self.entities:
             data["entities"] = self.entities.to_dict()
@@ -207,6 +212,7 @@ class ChatPipeline:
                 text=text,
                 level=plan.level,
                 stop_reason="answered",
+                failed=outcome.is_error,
                 tool_calls=tool_records,
                 entities=outcome.entities,
                 domain=plan.domain,
@@ -221,6 +227,7 @@ class ChatPipeline:
             text=text,
             level=plan.level,
             stop_reason="answered",
+            failed=outcome.is_error,
             tool_calls=tool_records,
             domain=plan.domain,
             query_type=query_type,
@@ -262,6 +269,7 @@ class ChatPipeline:
                 text="这个问题需要多步查询，但 L2 loop 尚未启用。",
                 level=level,
                 stop_reason="loop_unavailable",
+                failed=True,
             )
         result = await self.loop_agent.run(
             query, history=session.history, cancel=cancel, on_event=on_event
@@ -274,5 +282,8 @@ class ChatPipeline:
             text=result.text,
             level=level,
             stop_reason=stop_reason,
+            # error / max_steps：本轮没拿到可用结果；aborted 保留（用户主动停，
+            # 那半截回答接着聊是有意义的上下文）。
+            failed=result.stop_reason not in ("answered", "aborted"),
             tool_calls=[{"name": c["name"]} for c in result.tool_calls],
         )
