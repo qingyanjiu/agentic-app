@@ -14,12 +14,47 @@ from __future__ import annotations
 import os
 import tempfile
 import time
+from pathlib import Path
 
 MAX_LINES = 2000
 MAX_BYTES = 50 * 1024
 
 _DEFAULT_SPILL_DIR = os.path.join(tempfile.gettempdir(), "agentic-loop-spill")
 
+# 落盘文件的回收：完整结果只用于事后排查，没必要久留。按数量滚动（默认 200 个），
+# 避免 /tmp 无限增长 —— 设备台账这类大返回每轮都可能落一个文件。
+MAX_SPILL_FILES = 200
+
+
+def _spill_max_files() -> int:
+    raw = (os.getenv("LOOP_SPILL_MAX_FILES") or "").strip()
+    if not raw:
+        return MAX_SPILL_FILES
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return MAX_SPILL_FILES
+
+
+def _prune_spill(directory: str) -> None:
+    """只保留最新的 N 个落盘文件，超出部分按 mtime 从旧到新删。
+
+    清理失败不能影响工具调用（落盘本身只是诊断手段），所以整段静默。
+    """
+    limit = _spill_max_files()
+    try:
+        files = [path for path in Path(directory).iterdir() if path.is_file()]
+        if len(files) <= limit:
+            return
+        files.sort(key=lambda path: path.stat().st_mtime)
+        stale = files[: len(files) - limit]
+    except OSError:
+        return
+    for path in stale:
+        try:
+            path.unlink()
+        except OSError:
+            pass
 
 def _count_lines(text: str) -> int:
     if not text:
@@ -34,6 +69,7 @@ def _spill(text: str, label: str, spill_dir: str | None) -> str:
     path = os.path.join(directory, f"{safe_label}-{int(time.time() * 1000)}.txt")
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(text)
+    _prune_spill(directory)
     return path
 
 
