@@ -1,0 +1,518 @@
+# -*- coding: utf-8 -*-
+"""运行时配置中心：白名单、校验、内存缓存、回写 os.environ。
+
+不测 HTTP 层（`admin_api/config.py`），只测这一层的语义。
+"""
+from __future__ import annotations
+import logging
+import os
+
+import pytest
+
+import runtime_config as rc
+from memory import runtime_config_store as store
+
+
+@pytest.fixture()
+def cfg(tmp_path, monkeypatch):
+    """临时库 + 干净的内存缓存 + teardown 还原 os.environ。"""
+    monkeypatch.setattr(store, "MEMORY_STORE_PATH_SQLITE", str(tmp_path / "cfg.db"))
+    store.reset_for_tests()
+    rc.reset_for_tests()
+
+    # reload() 会直接改 os.environ，pytest 的 monkeypatch 管不到，
+    # 自己记一份原值手动还原。
+    saved = {spec.name: os.environ.get(spec.name) for spec in rc.SPECS}
+
+    yield
+
+    rc.reset_for_tests()
+    store.reset_for_tests()
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+# ============================================================
+# 注册表
+# ============================================================
+
+def test_registry_has_expected_items():
+    assert len(rc.SPECS) == 30
+
+
+def test_registry_names_are_unique():
+    names = [s.name for s in rc.SPECS]
+    assert len(names) == len(set(names))
+
+
+def test_registry_groups_match_group_order():
+    groups = {s.group for s in rc.SPECS}
+    assert groups == set(rc.GROUP_ORDER)
+
+
+def test_registry_covers_all_effects():
+    """每一项都要声明生效时机，否则接口返回给前端时是空字符串。"""
+    for spec in rc.SPECS:
+        assert spec.effect in (rc.IMMEDIATE, rc.NEW_SESSION), spec.name
+
+
+def test_every_secret_item_is_kind_secret():
+    """真正的密钥字段必须是 secret 类型，否则接口会把原文返回给前端。
+
+    不能按 "KEY" 子串判断——`KB_KEYWORD_WEIGHT` 里也有，但它是权重。
+    """
+    for spec in rc.SPECS:
+        if spec.name.endswith("_API_KEY") or spec.name == "MCP_API_KEY":
+            assert spec.kind == "secret", spec.name
+
+
+def test_numeric_items_have_range():
+    for spec in rc.SPECS:
+        if spec.kind in ("int", "float"):
+            assert spec.min is not None and spec.max is not None, spec.name
+
+
+# ============================================================
+# 读取：无覆盖时回落环境变量
+# ============================================================
+
+def test_get_falls_back_to_env(cfg, monkeypatch):
+    monkeypatch.setenv("KB_TOP_K", "7")
+    assert rc.get("KB_TOP_K") == "7"
+    assert rc.is_overridden("KB_TOP_K") is False
+
+
+def test_get_returns_empty_when_nothing_configured(cfg):
+    assert rc.get("KB_TOP_K") == ""
+
+
+def test_overridden_value_wins_over_env(cfg, monkeypatch):
+    monkeypatch.setenv("KB_TOP_K", "7")
+    rc.set_many({"KB_TOP_K": "9"})
+    assert rc.get("KB_TOP_K") == "9"
+
+
+def test_get_float_falls_back_on_garbage(cfg, monkeypatch):
+    monkeypatch.setenv("KB_TIMEOUT", "not-a-number")
+    assert rc.get_float("KB_TIMEOUT", 20.0) == 20.0
+
+
+def test_get_int_accepts_float_string(cfg, monkeypatch):
+    monkeypatch.setenv("KB_TOP_K", "5.0")
+    assert rc.get_int("KB_TOP_K", 3) == 5
+
+
+def test_get_bool_variants(cfg, monkeypatch):
+    for raw, expected in [("1", True), ("true", True), ("off", False), ("0", False)]:
+        monkeypatch.setenv("KB_RERANK_ENABLE", raw)
+        assert rc.get_bool("KB_RERANK_ENABLE", True) is expected, raw
+
+
+def test_get_bool_empty_falls_back(cfg):
+    assert rc.get_bool("KB_RERANK_ENABLE", True) is True
+
+
+# ============================================================
+# 校验
+# ============================================================
+
+def test_validate_int_normalizes():
+    assert rc.validate("KB_TOP_K", " 8 ") == "8"
+
+
+def test_validate_int_rejects_non_number():
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_TOP_K", "八")
+
+
+def test_validate_rejects_out_of_range():
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_TOP_K", "999")
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_TOP_K", "0")
+
+
+def test_validate_float_range():
+    assert rc.validate("KB_VECTOR_WEIGHT", "0.3") == "0.3"
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_VECTOR_WEIGHT", "1.5")
+
+
+def test_validate_bool_normalizes_to_1_0():
+    assert rc.validate("KB_RERANK_ENABLE", "true") == "1"
+    assert rc.validate("KB_RERANK_ENABLE", "false") == "0"
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_RERANK_ENABLE", "maybe")
+
+
+def test_validate_enum_accepts_only_options():
+    assert rc.validate("AGENT_MODE", "loop") == "loop"
+    with pytest.raises(rc.ConfigError):
+        rc.validate("AGENT_MODE", "turbo")
+
+
+def test_validate_empty_is_always_legal():
+    """空串是有语义的值：清除覆盖、关闭通道、不传该参数。"""
+    for name in ("KB_TOP_K", "KB_SCORE_THRESHOLD", "LLM_API_KEY", "AGENT_MODE"):
+        assert rc.validate(name, "") == ""
+
+
+def test_validate_unknown_key_is_rejected():
+    with pytest.raises(rc.ConfigError):
+        rc.validate("ADMIN_API_TOKEN", "x")
+
+
+def test_validate_rejects_sensitive_env_not_in_registry():
+    """白名单是唯一入口：不能因为环境变量存在就允许页面改。"""
+    for name in ("PATH", "ADMIN_API_TOKEN", "APP_PORT", "OPENAI_API_KEY"):
+        with pytest.raises(rc.ConfigError):
+            rc.validate(name, "x")
+
+
+# ============================================================
+# 写入
+# ============================================================
+
+def test_set_many_writes_and_updates_cache(cfg):
+    rc.set_many({"KB_TOP_K": "8", "LOOP_TOOL_TIMEOUT": "45"})
+    assert rc.get("KB_TOP_K") == "8"
+    # 浮点项会被归一化成 "45.0"，取值时按 float 比较
+    assert rc.get_float("LOOP_TOOL_TIMEOUT", 0) == 45.0
+    assert rc.is_overridden("KB_TOP_K") is True
+
+
+def test_set_many_writes_through_to_environ(cfg):
+    """回写 os.environ 是"零改造"的关键：现存 os.getenv 立刻读到新值。"""
+    rc.set_many({"KB_TOP_K": "8"})
+    assert os.environ["KB_TOP_K"] == "8"
+
+
+def test_set_many_rejects_whole_batch_on_one_bad_item(cfg):
+    rc.set_many({"KB_TOP_K": "9"})
+    before = rc.get("KB_TOP_K")
+
+    with pytest.raises(rc.ConfigError):
+        rc.set_many({"KB_TOP_K": "11", "KB_SEGMENT_MAX_CHARS": "99999"})
+
+    # 合法的那一项不能被部分写入
+    assert rc.get("KB_TOP_K") == before
+
+
+def test_set_many_rejects_unknown_key(cfg):
+    with pytest.raises(rc.ConfigError):
+        rc.set_many({"KB_TOP_K": "8", "NOT_A_CONFIG": "1"})
+
+
+def test_set_many_requires_non_empty(cfg):
+    with pytest.raises(rc.ConfigError):
+        rc.set_many({})
+
+
+def test_secret_placeholder_is_not_persisted(cfg):
+    """前端把「已配置」原样回传时，绝不能把它当成新密钥写进库。"""
+    with pytest.raises(rc.ConfigError):
+        rc.set_many({"LLM_API_KEY": "已配置"})
+    assert rc.is_overridden("LLM_API_KEY") is False
+
+
+def test_secret_can_still_be_set_explicitly(cfg):
+    rc.set_many({"LLM_API_KEY": "sk-real-key"})
+    assert rc.get("LLM_API_KEY") == "sk-real-key"
+
+
+def test_clear_falls_back_to_env(cfg, monkeypatch):
+    monkeypatch.setenv("KB_TOP_K", "7")
+    rc.set_many({"KB_TOP_K": "9"})
+    assert rc.get("KB_TOP_K") == "9"
+
+    rc.clear("KB_TOP_K")
+    assert rc.get("KB_TOP_K") == "7"
+    assert rc.is_overridden("KB_TOP_K") is False
+
+
+def test_clear_removes_environ_entry_when_there_was_no_original(cfg):
+    rc.set_many({"KB_TOP_K": "9"})
+    rc.clear("KB_TOP_K")
+    assert "KB_TOP_K" not in os.environ
+
+
+def test_clear_restores_original_env_value(cfg, monkeypatch):
+    """取消覆盖要还原 .env 的原值，而不是把这一个键删空。"""
+    monkeypatch.setenv("KB_TOP_K", "7")
+    rc.set_many({"KB_TOP_K": "9"})
+    assert os.environ["KB_TOP_K"] == "9"
+
+    rc.clear("KB_TOP_K")
+    assert os.environ["KB_TOP_K"] == "7"
+
+
+# ============================================================
+# 持久化：重启后要能恢复
+# ============================================================
+
+def test_survives_process_restart(cfg):
+    rc.set_many({"KB_TOP_K": "8", "AGENT_MODE": "loop"})
+
+    # 模拟重启：丢掉内存，只留库
+    rc.reset_for_tests()
+    rc.reload()
+
+    assert rc.get("KB_TOP_K") == "8"
+    assert rc.get("AGENT_MODE") == "loop"
+
+
+def test_reload_ignores_unknown_rows_in_db(cfg):
+    """库里有旧版本残留的键时不能崩，也不能写进 environ。"""
+    store.upsert("REMOVED_IN_OLD_VERSION", "x")
+    rc.reset_for_tests()
+    rc.reload()
+    assert "REMOVED_IN_OLD_VERSION" not in os.environ
+
+
+def test_reload_survives_broken_store(cfg, monkeypatch):
+    """库不可用时进程要能起来，只是沿用环境变量。"""
+    def boom():
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(store, "load_all", boom)
+    rc.reload()                      # 不该抛
+    assert rc.get("KB_TOP_K") == ""
+
+
+# ============================================================
+# 快照与分组（给前端）
+# ============================================================
+
+def test_snapshot_masks_secrets(cfg):
+    rc.set_many({"LLM_API_KEY": "sk-real-key"})
+    items = {item["key"]: item for item in rc.snapshot()}
+
+    assert items["LLM_API_KEY"]["value"] == "已配置"
+    assert items["LLM_API_KEY"]["masked"] is True
+    assert "sk-real-key" not in str(items)
+
+
+def test_snapshot_marks_unconfigured_secret(cfg):
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_API_KEY"]["value"] == "未配置"
+
+
+def test_snapshot_exposes_metadata(cfg):
+    items = {item["key"]: item for item in rc.snapshot()}
+    top_k = items["KB_TOP_K"]
+    assert top_k["label"] == "检索条数"
+    assert top_k["unit"] == "条"
+    assert top_k["min"] == 1 and top_k["max"] == 50
+    # KB_* 由管线按配置版本号懒重建，下一轮对话就生效
+    assert top_k["effect"] == rc.IMMEDIATE
+
+
+def test_snapshot_marks_overridden(cfg):
+    rc.set_many({"KB_TOP_K": "8"})
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["KB_TOP_K"]["overridden"] is True
+    assert items["KB_TIMEOUT"]["overridden"] is False
+
+
+def test_groups_follow_fixed_order(cfg):
+    names = [group["name"] for group in rc.groups()]
+    assert names == list(rc.GROUP_ORDER)
+
+
+def test_groups_partition_all_items(cfg):
+    total = sum(len(group["items"]) for group in rc.groups())
+    assert total == len(rc.visible_specs())
+
+
+
+def test_hidden_items_are_not_in_snapshot(cfg):
+    """KB_RERANK_* 后台保留、页面不放：不出现在接口返回里。"""
+    keys = {item["key"] for item in rc.snapshot()}
+    assert "KB_RERANK_ENABLE" not in keys
+    assert "KB_RERANK_PROVIDER" not in keys
+    assert "KB_RERANK_MODEL" not in keys
+    assert "KB_TOP_K" in keys
+
+
+def test_hidden_items_stay_configurable(cfg):
+    """隐藏只是展示层的事：白名单和校验都还在，接口依然改得动。"""
+    rc.set_many({"KB_RERANK_ENABLE": "0"})
+    assert rc.get("KB_RERANK_ENABLE") == "0"
+    assert rc.is_overridden("KB_RERANK_ENABLE") is True
+
+
+def test_hidden_items_keep_validation(cfg):
+    with pytest.raises(rc.ConfigError):
+        rc.validate("KB_RERANK_ENABLE", "maybe")
+
+# ============================================================
+# 重建钩子
+# ============================================================
+
+def test_reload_targets_flags_llm_and_rollout():
+    assert rc.reload_targets(["LLM_MODEL"]) == {rc.RELOAD_LLM}
+    assert rc.reload_targets(["AGENT_MODE"]) == {rc.RELOAD_ROLLOUT}
+    assert rc.reload_targets(["KB_TOP_K", "MCP_CALL_TIMEOUT"]) == set()
+
+
+def test_run_reload_hooks_calls_registered_hook(cfg):
+    called = []
+    rc.register_reload_hook("llm", lambda: called.append("llm"))
+
+    try:
+        assert rc.run_reload_hooks({"llm"}) == ["llm"]
+        assert called == ["llm"]
+    finally:
+        rc._RELOAD_HOOKS.pop("llm", None)
+
+
+def test_run_reload_hooks_tolerates_missing_hook(cfg):
+    assert rc.run_reload_hooks({"no-such-hook"}) == []
+
+
+def test_run_reload_hooks_tolerates_failing_hook(cfg):
+    """配置已经落库生效了，重建失败不能让整个请求 500。"""
+    def boom():
+        raise RuntimeError("rebuild failed")
+
+    rc.register_reload_hook("llm", boom)
+    try:
+        assert rc.run_reload_hooks({"llm"}) == []
+    finally:
+        rc._RELOAD_HOOKS.pop("llm", None)
+
+
+# ============================================================
+# 配置版本号（供"按需重建"的实例判断是否过期）
+# ============================================================
+
+def test_revision_increments_on_reload(cfg):
+    before = rc.revision()
+    rc.reload()
+    assert rc.revision() > before
+
+
+def test_revision_increments_after_save(cfg):
+    before = rc.revision()
+    rc.set_many({"KB_TOP_K": "8"})
+    assert rc.revision() > before
+
+
+def test_revision_increments_after_clear(cfg):
+    rc.set_many({"KB_TOP_K": "8"})
+    before = rc.revision()
+    rc.clear("KB_TOP_K")
+    assert rc.revision() > before
+
+
+def test_kb_items_apply_on_next_turn():
+    """KB_* 现在由管线按版本号懒重建，下一轮对话就生效，不该标成新会话生效。"""
+    for spec in rc.SPECS:
+        if spec.name.startswith("KB_"):
+            assert spec.effect == rc.IMMEDIATE, spec.name
+
+
+def test_llm_items_still_need_new_session():
+    """LLM_* 仍标 new_session：旧图的 rag_pipeline 那一层要重连才换。"""
+    for spec in rc.SPECS:
+        if spec.name.startswith("LLM_"):
+            assert spec.effect == rc.NEW_SESSION, spec.name
+
+
+# ============================================================
+# 变更日志（出事时要能直接看出哪一项从什么变成了什么）
+# ============================================================
+
+def test_save_logs_each_changed_item(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_TOP_K": "8", "LOOP_TOOL_TIMEOUT": "45"})
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("KB_TOP_K" in m and "->" in m for m in messages)
+    assert any("LOOP_TOOL_TIMEOUT" in m and "->" in m for m in messages)
+
+
+def test_save_log_shows_old_and_new_value(cfg, caplog):
+    rc.set_many({"KB_TOP_K": "8"})
+
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_TOP_K": "12"})
+
+    line = next(r.getMessage() for r in caplog.records if "配置变更 KB_TOP_K" in r.getMessage())
+    assert "8" in line and "12" in line
+
+
+def test_save_log_never_writes_secret_plaintext(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"LLM_API_KEY": "sk-super-secret-value"})
+
+    joined = "\n".join(r.getMessage() for r in caplog.records)
+    assert "sk-super-secret-value" not in joined
+    assert "已配置" in joined
+
+
+def test_save_log_marks_empty_as_cleared(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.set_many({"KB_DATASET_IDS": ""})
+
+    joined = "\n".join(r.getMessage() for r in caplog.records)
+    assert "∅" in joined
+
+
+def test_clear_logs_previous_value(cfg, caplog):
+    rc.set_many({"KB_TOP_K": "8"})
+
+    with caplog.at_level(logging.INFO, logger="runtime_config"):
+        rc.clear("KB_TOP_K")
+
+    line = next(r.getMessage() for r in caplog.records if "清除覆盖" in r.getMessage())
+    assert "KB_TOP_K" in line and "8" in line
+
+
+# ============================================================
+# 选项与默认值
+# ============================================================
+
+def test_thinking_has_only_two_options():
+    """思考模式只有开 / 关，不该再让用户选"空"。"""
+    assert rc._SPEC_BY_NAME["LLM_THINKING"].options == ("enabled", "disabled")
+
+
+def test_reasoning_effort_has_no_empty_option():
+    assert rc._SPEC_BY_NAME["LLM_REASONING_EFFORT"].options == ("low", "high", "max")
+
+
+def test_numeric_items_all_have_default():
+    """数字类都必须给出厂默认值，页面上不能空着。"""
+    for spec in rc.SPECS:
+        if spec.kind in ("int", "float"):
+            assert spec.default != "", spec.name
+
+
+def test_enum_value_falls_back_to_default_in_snapshot(cfg):
+    """枚举项没配置时页面显示默认值，但不算"已覆盖"。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_THINKING"]["value"] == "disabled"
+    assert items["LLM_THINKING"]["overridden"] is False
+    assert items["LLM_REASONING_EFFORT"]["value"] == "low"
+
+
+def test_numeric_value_falls_back_to_default_in_snapshot(cfg):
+    """数字项没配置时页面要显示数值，不能是空输入框。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_TEMPERATURE"]["value"] == "0"
+    assert items["LLM_MAX_TOKENS"]["value"] == "8192"
+    assert items["KB_TOP_K"]["value"] == "10"
+    assert items["SESSION_TTL_SECONDS"]["value"] == "1800"
+    # 展示值回落不等于被覆盖
+    assert items["LLM_TEMPERATURE"]["overridden"] is False
+
+
+def test_text_and_secret_do_not_fall_back(cfg):
+    """地址和密钥不回落：回落成默认会误导，密钥更不能凭空填。"""
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["LLM_BASE_URL"]["value"] == ""
+    assert items["LLM_API_KEY"]["value"] == "未配置"

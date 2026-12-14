@@ -65,6 +65,10 @@ from utils.connection_manager import (
     stop_sampler,
 )
 from utils.turn_timer import TurnTimedWebSocket
+from utils.topology_probe import (
+    start_sampler as start_topology_sampler,
+    stop_sampler as stop_topology_sampler,
+)
 
 # docker开发环境
 # docker run -d -v /Users/louisliu/dev/AI_projects/agentic-app:/root/agentic-app --name langchain-agent-dev qingyanjiu/langchain:1.0.3 tail -f /dev/null
@@ -105,8 +109,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# 运营后台只读统计：/admin/api/token、/overview、/intent、/connections
-# 鉴权见 admin_api/auth.py（服务令牌 + 页面口令）。配置中心（config）尚未迁入。
+# 运营后台：/admin/api/token、/overview、/intent、/connections 是只读统计，
+# /system/topology 是逐跳探活，/config 是运行时配置中心。
+# 鉴权见 admin_api/auth.py（服务令牌 + 页面口令，两层）。
 from admin_api import router as admin_api_router
 
 app.include_router(admin_api_router)
@@ -150,6 +155,47 @@ except Exception as _report_exc:  # pragma: no cover - 缺依赖时才走到这�
     logger.warning(
         "[startup] 报告生成不可用（%s），WS /gen_doc 只会返回错误提示", _report_exc
     )
+
+# 运行时配置中心：页面改过的值存在库里，必须在模型 / 管线构造之前加载并
+# 回写 os.environ。放晚了的话，启动时读到的还是 .env，页面上的改动等于失效。
+import runtime_config as _runtime_config  # noqa: E402
+
+_runtime_config.reload()
+
+
+def _rebuild_llm() -> None:
+    """配置中心保存了 LLM_* 之后重建模型单例与 loop 管线。
+
+    生效范围分两层：
+
+    - **loop 主干**：`ws_bridge.get_pipeline()` 每轮都会被调用，这里已经
+      `reset_pipeline()` 清了缓存，所以**下一轮对话**就用新模型；
+    - **各域旧图**：每个 WS 连接创建时把当时的 `llm` 收进了闭包，这一层
+      要等重连才换。各域的回答生成是每轮重建 graph、跟着全局走，
+      所以停在旧模型的只有意图识别。
+    """
+    global llm_factory, llm
+    llm_factory = CustomLLMFactory()
+    llm = llm_factory.llm
+    try:
+        from agent.loop import ws_bridge
+
+        ws_bridge.reset_pipeline()
+    except Exception as exc:  # 没有 loop 管线时不该影响模型切换本身
+        logger.warning("[startup] 重建 loop 管线失败: %s", exc)
+    logger.info("[startup] 模型已按运行时配置重建: %s", llm_factory.config["model_name"])
+
+
+def _rebuild_rollout() -> None:
+    """配置中心保存了运行模式 / 灰度之后重建分流单例。"""
+    from agent.loop.rollout import reset_rollout
+
+    reset_rollout()
+    logger.info("[startup] 灰度分流已按运行时配置重建")
+
+
+_runtime_config.register_reload_hook("llm", _rebuild_llm)
+_runtime_config.register_reload_hook("rollout", _rebuild_rollout)
 
 # 全局模型：配置全部来自环境变量，见 models/llm.py 模块注释
 llm_factory = CustomLLMFactory()
@@ -196,6 +242,31 @@ async def startup():
         start_sampler()
     except Exception as exc:  # 采样起不来不影响对话
         logger.warning(f"[startup] 连接采样初始化失败（忽略）: {exc}")
+    # 运行时配置中心：建表，并把库里页面改过的值再过一遍。
+    # 模块级已经 reload 过一次（必须早于模型构造）；这里补建表 + 重读，
+    # 是为了「模块级那次遇到库被锁/文件缺失」时 startup 还能自愈一次。
+    # reload() 只刷内存与 os.environ，不触发重建钩子，重复调用是安全的。
+    try:
+        from memory.runtime_config_store import ensure_table as ensure_config_table
+
+        ensure_config_table()
+        _runtime_config.reload()
+    except Exception as exc:  # 配置表不可用不能拖垮启动
+        logger.warning(f"[startup] 运行时配置表初始化失败（沿用环境变量）: {exc}")
+
+    # 逐跳探活：建表 + 清理过期样本 + 起后台探测。
+    # 只写统计表，不改任何对话链路；探测失败也不会影响服务启动。
+    try:
+        from memory.topology_store import (
+            ensure_table as ensure_topology_table,
+            cleanup as cleanup_topology_samples,
+        )
+
+        ensure_topology_table()
+        cleanup_topology_samples()
+        start_topology_sampler()
+    except Exception as exc:  # 探活起不来不影响对话
+        logger.warning(f"[startup] 逐跳探活初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
     from agent.intent import get_classifier
     await get_classifier()
@@ -242,6 +313,7 @@ async def shutdown():
     """进程退出时释放场景 MCP 直连的 HTTP 会话（全局单例，不能按连接关闭）"""
     global _scene_client, _scene_graph
     stop_sampler()
+    stop_topology_sampler()
     if _scene_client is not None:
         try:
             await _scene_client.aclose()
