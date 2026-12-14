@@ -11,7 +11,7 @@
 """
 import asyncio
 
-from agent.loop.discover import build_spec
+from agent.loop.discover import build_spec, discover_domains
 from agent.loop.runtime import McpToolbox
 from agent.loop.types import tool_schema
 from agent.loop.validate import validate_args
@@ -126,3 +126,40 @@ def test_warn_unknown_params_skips_empty_payload(monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         asyncio.run(box._warn_unknown_params("dev", "dev:op", {}))
     assert called == []
+
+
+# ---------------- 4. 启动自检：显式域声明的工具是否真实存在 ----------------
+
+def _discover_box(monkeypatch, tool_names):
+    box = McpToolbox()
+
+    async def fake_tool_schemas(server):
+        return [_FakeTool(name, {"properties": {}}) for name in tool_names]
+
+    monkeypatch.setattr(box, "tool_schemas", fake_tool_schemas)
+    return box
+
+
+def test_selfcheck_reports_missing_declared_tool(monkeypatch, caplog):
+    """本地声明的工具名在 MCP 侧不存在 → 启动就报 ERROR，不用等调用失败。"""
+    box = _discover_box(monkeypatch, ["device_query:listDeviceOnly"])
+    known = {
+        ("devicequery", "device_query:listDeviceOnly"),
+        ("devicequery", "device_query:renamed"),
+    }
+
+    with caplog.at_level("ERROR"):
+        asyncio.run(discover_domains(box, known, servers=("devicequery",)))
+
+    assert "缺少显式域声明的工具 ['device_query:renamed']" in caplog.text
+
+
+def test_selfcheck_passes_when_all_declared_exist(monkeypatch, caplog):
+    box = _discover_box(monkeypatch, ["device_query:listDeviceOnly"])
+    known = {("devicequery", "device_query:listDeviceOnly")}
+
+    with caplog.at_level("INFO"):
+        asyncio.run(discover_domains(box, known, servers=("devicequery",)))
+
+    assert "工具全部存在" in caplog.text
+    assert "缺少显式域声明的工具" not in caplog.text

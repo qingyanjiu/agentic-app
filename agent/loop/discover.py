@@ -175,6 +175,23 @@ async def discover_domains(
             logger.warning(f"[discover] {server} 工具清单拉取失败，跳过：{exc}")
             continue
 
+
+        # 启动自检：显式域声明的 MCP 工具是否真实存在。名字对不上时运行时是静默
+        # 失败的（Java 忽略不认识的参数、或直接查不到数据），只有调用那一刻才暴露；
+        # 这里在预热阶段一次性核对，部署完看一行日志就知道有没有漂移。
+        declared = {tool for srv, tool in known if srv == server}
+        if declared:
+            actual = {getattr(item, "name", "") for item in tools}
+            missing = sorted(declared - actual)
+            if missing:
+                logger.error(
+                    f"[selfcheck] {server} 缺少显式域声明的工具 {missing}"
+                    f"（MCP 实际提供 {len(actual)} 个：{sorted(actual)[:10]}）"
+                )
+            else:
+                logger.info(
+                    f"[selfcheck] {server} 显式域声明的 {len(declared)} 个工具全部存在"
+                )
         specs: list[ToolSpec] = []
         skipped: list[str] = []
         for tool in tools:
