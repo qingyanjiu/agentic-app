@@ -43,11 +43,14 @@ class IntentState:
 # 会话状态管理器
 # 负责按 user_id + session_id 保存和读取多轮对话状态
 # ============================================================
-DEFAULT_MAX_SESSIONS = 2000
+# 上限只是兜底：TTLCache 的 ttl（默认 30 分钟）才是主要回收手段，超过 ttl 的会话
+# 自动淘汰。实际并发是几十人的量级，200 已有 4 倍余量 —— 真撞到上限说明 30 分钟内
+# 有 200 个不同的 user:session 活跃，那该看日志确认是不是 session_id 在乱涨。
+DEFAULT_MAX_SESSIONS = 200
 
 
 def _state_maxsize() -> int:
-    """会话状态池上限：默认 2000，SESSION_STATE_MAX 覆盖。"""
+    """会话状态池上限：默认 200，SESSION_STATE_MAX 覆盖。"""
     raw = (os.getenv("SESSION_STATE_MAX") or "").strip()
     if not raw:
         return DEFAULT_MAX_SESSIONS
