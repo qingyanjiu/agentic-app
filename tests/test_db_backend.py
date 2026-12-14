@@ -109,10 +109,11 @@ def test_sqlite_paths_by_kind(monkeypatch):
 TABLES = list(models.Base.metadata.sorted_tables)
 
 
-def test_seven_tables_registered():
+def test_eight_tables_registered():
     names = {table.name for table in TABLES}
     assert names == {
         "chat_messages",
+        "chat_sessions",
         "t_chat_event",
         "t_intent_call",
         "t_token_usage",

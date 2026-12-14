@@ -47,11 +47,13 @@ import json
 import logging
 import os
 import time
+from dataclasses import asdict
 from typing import Any
 
 from memory.chat_store import get_store
 
 from .pipeline import ChatPipeline, PipelineResult, Session
+from .router import Pending
 from .rollout import RolloutDecision
 from .usage_client import UsageTrackingClient
 
@@ -159,6 +161,50 @@ def persist_messages(session: Session, messages: list[dict]) -> int:
         return 0
 
 
+def restore_pending(session: Session) -> bool:
+    """把落盘的追问态补回 Session，返回是否真的恢复了一条。
+
+    与 `restore_history` 的差别：追问态**每个会话每进程只尝试读一次**，读过就
+    打 `pending_loaded`。追问态为空是常态（多数轮次都没有），拿 `pending is None`
+    当"还没读过"会导致每轮都查一次库。
+    """
+    if session.pending_loaded:
+        return False
+    session.pending_loaded = True
+    try:
+        data = get_store().load_pending(session.user_id, session.session_id)
+    except Exception as exc:  # 存储异常一律降级
+        logger.warning(f"[loop] 读取追问态失败，按无追问态处理: {exc}")
+        return False
+    if not data:
+        return False
+    try:
+        session.pending = Pending(**data)
+    except TypeError as exc:  # 字段对不上（Pending 结构改过）就当没有追问态
+        logger.warning(f"[loop] 追问态字段不匹配（忽略）: {exc}")
+        return False
+    logger.info(
+        f"[loop] 已恢复追问态 tool={data.get('tool')} -- "
+        f"{session.user_id}:{session.session_id}"
+    )
+    return True
+
+
+def persist_pending(session: Session) -> int:
+    """把当前追问态落盘（`None` = 清空该会话的追问态），返回写入条数。
+
+    每轮都写：`answered` / `aborted` 时 pipeline 已 `clear_pending()`，这一写正好
+    把库里的旧值也清掉，不需要在每个 stop_reason 分支里各判断一次。
+    """
+    data = asdict(session.pending) if session.pending is not None else None
+    try:
+        get_store().save_pending(session.user_id, session.session_id, data)
+    except Exception as exc:  # save_pending 内部已兜底，这里再保险一层
+        logger.warning(f"[loop] 追问态落盘失败（忽略）: {exc}")
+        return 0
+    return 1 if data else 0
+
+
 def reset_sessions() -> None:
     """测试用。"""
     _sessions.clear()
@@ -224,6 +270,10 @@ async def handle_chat(
     # 放线程池里跑：sqlite 是同步 IO，别占住事件循环。
     if not session.history:
         await asyncio.to_thread(restore_history, session)
+    # 追问态没有"内存非空就跳过"的语义（空是常态），靠 pending_loaded
+    # 保证每个会话只读一次库，否则每轮都要多查一次。
+    if not session.pending_loaded:
+        await asyncio.to_thread(restore_pending, session)
     history_before = len(session.history)
     cancel = asyncio.Event()
     _active_cancels[f"{user_id}:{session_id}"] = cancel
@@ -296,6 +346,12 @@ async def handle_chat(
         except Exception as exc:  # persist_messages 内部已兜底，这里再保险一层
             logger.warning(f"[loop] 历史写盘异常（忽略）: {exc}")
 
+    # 追问态每轮写一次（None 会清掉库里的旧值），放在 handoff 判断之前：
+    # 场景 handoff 不改 pending，保持原样即可落。
+    try:
+        await asyncio.to_thread(persist_pending, session)
+    except Exception as exc:  # persist_pending 内部已兜底，这里再保险一层
+        logger.warning(f"[loop] 追问态落盘异常（忽略）: {exc}")
     if result.stop_reason == "handoff":
         # 场景控制等专用链路，交回旧流程
         logger.info(f"[loop] handoff to legacy: {query[:40]}")

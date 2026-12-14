@@ -32,12 +32,15 @@ class Session:
 
     - history：给 Composer / LoopAgent 的对话历史（OpenAI messages）
     - pending：追问态（只保留恢复一次调用所需的信息）
+    - pending_loaded：是否已从落盘里尝试过还原追问态。追问态为空是**常态**
+      （多数轮次没有），所以不能拿"pending is None"当"还没读过"，否则每轮都查库。
     """
 
     user_id: str = ""
     session_id: str = ""
     history: list[dict] = field(default_factory=list)
     pending: Pending | None = None
+    pending_loaded: bool = False
     max_history: int = 12
 
     def add_turn(self, user: str, assistant: str) -> None:

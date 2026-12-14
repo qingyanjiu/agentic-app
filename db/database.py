@@ -245,7 +245,7 @@ def init_schema(kind: str = KIND_MAIN, path: str | None = None) -> None:
     from db import models  # 延迟导入：models 依赖本模块的 now_str
 
     if kind == KIND_CHAT:
-        tables = [models.ChatMessage.__table__]
+        tables = [models.ChatMessage.__table__, models.ChatSession.__table__]
     else:
         tables = [
             models.ChatEvent.__table__,

@@ -55,6 +55,33 @@ class ChatMessage(Base):
     created_at = Column(Float(precision=53), nullable=False)
 
 
+class ChatSession(Base):
+    """会话级状态：一行一个 `(user_id, session_id)`，目前只存追问态。
+
+    ## 为什么单独一张表，而不是塞进 `chat_messages`
+
+    消息是 append-only 的流水（一行一条、一直长、留 30 天），追问态是每轮
+    覆盖的单份快照（一行一个会话、用完即清、TTL 半小时）。混在一张表里：
+
+    - `load()` / `load_messages()` / `count_messages()` / 大屏统计的每个查询
+      都得加 `role != 'state'` 过滤，漏一处就把非对话内容喂给模型；
+    - 伪消息会占掉 `max_history` 的条数配额（"12 轮"变成 11 轮半）；
+    - `prune()` 按 30 天删，而追问态半小时就该没，清理策略打架。
+
+    这张表本来也该存在：此前库里只有消息流水，没有任何"会话"实体。
+
+    `pending` 存 JSON 文本（`agent.loop.router.Pending` 的字段），
+    NULL = 当前没有追问态。`updated_at` 用于展示"最后活跃"与按天清理。
+    """
+
+    __tablename__ = "chat_sessions"
+
+    user_id = Column(String(64), primary_key=True)
+    session_id = Column(String(64), primary_key=True)
+    pending = Column(Text, nullable=True)
+    created_at = Column(Float(precision=53), nullable=False)
+    updated_at = Column(Float(precision=53), nullable=False)
+
 # ============================================================
 # 埋点与统计（全都落 memory_store.db / 同一个 MySQL 库）
 # ============================================================

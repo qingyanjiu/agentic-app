@@ -21,8 +21,9 @@
 | `content` | 消息正文 |
 | `created_at` | unix 时间戳，用于过期清理 |
 
-追问态（`Session.pending`、场景的 `IntentState.slots`）**还没落库**：
-它们含候选设备列表这类结构化状态，序列化要单独设计，见 TODO T15 第 3 步。
+追问态落 `chat_sessions.pending`（JSON 文本，见 `db/models.py` 的 `ChatSession`），
+每轮结束覆盖写一行。场景链路自己的 `IntentState.slots`
+（`memory/session_state.py`，handoff 出去的旧状态机）仍是纯内存 TTLCache，不落库。
 
 ## 环境变量
 
@@ -37,6 +38,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 import time
@@ -45,7 +47,7 @@ from typing import Optional
 from sqlalchemy import delete, func, select
 
 from db import database
-from db.models import ChatMessage
+from db.models import ChatMessage, ChatSession
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +250,7 @@ class ChatStore:
         return len(rows)
 
     def delete_session(self, user_id: str, session_id: str) -> int:
-        """删掉某个会话的全部历史（前端「新对话」不需要调，session_id 本来就换了）。"""
+        """删掉某个会话的全部**消息**和追问态（前端「新对话」不需要调，session_id 本来就换了）。"""
         try:
             with database.session_scope(database.KIND_CHAT, self.path) as session:
                 result = session.execute(
@@ -257,13 +259,80 @@ class ChatStore:
                         ChatMessage.session_id == session_id,
                     )
                 )
-                return int(result.rowcount or 0)
+                removed = int(result.rowcount or 0)
+                session.execute(
+                    delete(ChatSession).where(
+                        ChatSession.user_id == user_id,
+                        ChatSession.session_id == session_id,
+                    )
+                )
+                return removed
         except Exception as exc:
             logger.warning("[chat-store] 删除会话失败: %s", exc)
             return 0
 
+    # ------------------------------------------------------------ #
+    # 会话级状态（追问态）：一行一个会话，覆盖写，不留历史
+    # ------------------------------------------------------------ #
+    def save_pending(
+        self, user_id: str, session_id: str, pending: Optional[dict] = None
+    ) -> None:
+        """写入/清空追问态；`pending=None` 表示当前没有追问态（该列置 NULL）。
+
+        每轮结束调一次，覆盖写同一行。失败只记日志：追问态丢了只是下一轮
+        要重新问一遍，不该因为持久化把对话带崩。
+        """
+        payload: Optional[str] = None
+        if pending:
+            try:
+                payload = json.dumps(pending, ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                logger.warning("[chat-store] 追问态序列化失败（跳过）: %s", exc)
+                return
+        now = time.time()
+        try:
+            with database.session_scope(database.KIND_CHAT, self.path) as session:
+                row = session.get(ChatSession, (user_id, session_id))
+                if row is None:
+                    session.add(
+                        ChatSession(
+                            user_id=user_id,
+                            session_id=session_id,
+                            pending=payload,
+                            created_at=now,
+                            updated_at=now,
+                        )
+                    )
+                else:
+                    row.pending = payload
+                    row.updated_at = now
+        except Exception as exc:
+            logger.warning("[chat-store] 追问态写入失败（忽略）: %s", exc)
+
+    def load_pending(self, user_id: str, session_id: str) -> Optional[dict]:
+        """读回追问态；没有、读失败或 JSON 坏了都返回 None（按"从头理解"处理）。"""
+        try:
+            with database.session_scope(database.KIND_CHAT, self.path) as session:
+                raw = session.execute(
+                    select(ChatSession.pending).where(
+                        ChatSession.user_id == user_id,
+                        ChatSession.session_id == session_id,
+                    )
+                ).scalar()
+        except Exception as exc:
+            logger.warning("[chat-store] 追问态读取失败（按无追问态处理）: %s", exc)
+            return None
+        if not raw:
+            return None
+        try:
+            data = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            logger.warning("[chat-store] 追问态解析失败（忽略）: %s", exc)
+            return None
+        return data if isinstance(data, dict) else None
+
     def prune(self, days: Optional[int] = None) -> int:
-        """清理超过 N 天的消息；days<=0 表示不清理。返回删除条数。"""
+        """清理超过 N 天的消息与会话行；days<=0 表示不清理。返回删除的消息条数。"""
         days = self.retention_days if days is None else days
         if days <= 0:
             return 0
@@ -273,7 +342,13 @@ class ChatStore:
                 result = session.execute(
                     delete(ChatMessage).where(ChatMessage.created_at < cutoff)
                 )
-                return int(result.rowcount or 0)
+                removed = int(result.rowcount or 0)
+                # 会话行按 updated_at 清：消息都过期了，追问态更没有保留价值，
+                # 留着只会让"最后活跃"停在一个月前。
+                session.execute(
+                    delete(ChatSession).where(ChatSession.updated_at < cutoff)
+                )
+                return removed
         except Exception as exc:
             logger.warning("[chat-store] 过期清理失败: %s", exc)
             return 0
@@ -315,6 +390,14 @@ class NullChatStore(ChatStore):
 
     def prune(self, days: Optional[int] = None) -> int:
         return 0
+
+    def save_pending(
+        self, user_id: str, session_id: str, pending: Optional[dict] = None
+    ) -> None:
+        return None
+
+    def load_pending(self, user_id: str, session_id: str) -> Optional[dict]:
+        return None
 
 
 _store: Optional[ChatStore] = None
