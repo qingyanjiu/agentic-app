@@ -2,7 +2,7 @@
 
 > 状态：本文只记**未实施**的后续项（T18 已完成，见第 7 节）
 > 前置条件：loop 主链路已上线（`feature/loop-only`：legacy / langchain 已整体移除，见 `docs/架构文档.md`）
-> 更新日期：2026-11-16
+> 更新日期：2026-12-14（T21 会话标题、T22 追问态落盘已完成；新增 T23~T30，本轮改动的回归清单见第 13 节）
 
 ---
 
@@ -33,6 +33,14 @@
 | T20 | **skill 化改造**（域内口径交给 skill，router 保留兜底，见 `docs/loop-agent-skill方案.md`） | P2 | P0 半天 / P1 1 天 | 无（与 T18 可并行） | 中 |
 | T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩会话列表接口 | ✅ 会话标题已做（`first_message` 档：`chat_sessions.title` + `chat_store.derive_title`，2026-12-14）；✅ `chat_sessions` 表已建；✅ 读消息接口（`chat_api.py`，已接 admin 鉴权 + sidecar 代理）；**缺**：`GET /chat/sessions?user_id=` 列表接口 | 中 |
 | T22 | **追问态落盘（pending）**（刷新/重启后「第三个」还能对上候选，见第 12 节） | — | — | — | ✅ 已完成（`chat_sessions.pending`，2026-12-14，实施偏差见 12.5） |
+| T23 | **会话列表接口**（`GET /chat/sessions?user_id=&limit=`，草案见 11.4；`title` 已落库，只缺接口） | P2 | 半天 | T21 的 title ✅ | 低 |
+| T24 | **本轮改动回归验证**（起服务 / MySQL / Maven 三组，清单与命令见第 13 节） | **P0** | 1 天 | 有 Maven 的环境 | 中 |
+| T25 | **pending TTL 与 8KB 上限**（T22 收尾：现在恢复窗口等于行存活期 30 天，原方案 900s） | P3 | 半小时 | 无 | 低 |
+| T26 | **场景追问态 / 场景指令要不要入库**（`IntentState` 不落库；`handoff` 轮次不写 `chat_messages`） | P3 | 待定 | 业务确认口径 | 中 |
+| T27 | **意图模型路径三级回退**（`45c0e4e` 被回退；宿主机直跑会 `Application startup failed`） | P1 | 1 小时 | 无 | 低 |
+| T28 | **演示话术 4 条修复**（`你好` 无问候分支、`月度报修趋势` 0.617、`切换天气` scene 0.594、`张三现在在哪` 0.599） | P2 | 半天 | T2 语料 | 中 |
+| T29 | **容器代理根因 / `no_proxy` 兜底**（现在靠关代理绕过；Docker 注入的 proxy 换个环境就复现） | P1 | 半小时 | 无 | 中 |
+| T30 | **历史里的失败记录清理**（本机 `chat_history.db` 两条 `模型调用失败…`；新代码只防新的） | P3 | 5 分钟 | 无 | 低 |
 
 **顺序建议**：T1 → 等业务语料（T2）→ T3 → T4 → 用 T1 数据决定是否做 T5。
 
@@ -699,7 +707,7 @@ if state and (time.time() - state.last_update_time) > self.timeout:
 
 ---
 
-## 11. T21 会话列表与会话标题（未实施）
+## 11. T21 会话列表与会话标题（标题 ✅ / 列表接口未做，见 T23）
 
 ### 11.1 为什么需要
 
@@ -848,3 +856,55 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
   追问态为空是常态，跟着历史走会让没有追问态的轮次反复查库；
 - `delete_session()` 与 `prune()` 会把会话行一起清（按 `updated_at`）；
 - 场景追问态（`IntentState`）仍未落库，与 12.2「不要恢复」一致。
+
+---
+
+## 13. T24 本轮改动回归清单（2026-12-14，**全部未测**）
+
+> 下面这些**不是已知失败**，是**没跑过**：单测只在 SQLite + 假件上覆盖了逻辑，
+> 真服务、真 MySQL、真 sidecar 都还没验证。按 A → B → C 做，A 组能一次排掉最大的两个风险。
+
+### 13.1 A 组：把 agent 跑起来（端到端）
+
+| # | 测什么 | 命令 / 做法 | 预期 |
+|---|---|---|---|
+| A1 | 新代码启动 + 自动建 `chat_sessions`（含 `title`） | dev 容器里 `cd /root/agentic-app && python app.py` | 启动无异常；`sqlite3 chat_history.db "PRAGMA table_info(chat_sessions);"` 里出现 `title` |
+| A2 | 老库自动补列 | 拿现有 `chat_history.db`（`chat_sessions` 是老表或不存在）启动一次 | 日志 `[db] chat_sessions 已补列 title（老库升级）`，或直接建表；老消息不丢 |
+| A3 | 一轮对话落库 | `python3 scripts/ws_loop_smoke.py --port 8001 --user t1 -q "园区有多少人"` | `select count(*) from chat_messages where user_id='t1'` ≥ 2 |
+| A4 | **历史满 24 条后仍落库**（`2b3daa1` 修的 bug） | 同一 user/session 连问 13 轮（每轮 2 条 = 26 条 > 24） | 第 13 轮之后条数**继续增长** |
+| A5 | 失败轮不落库（`1eba878`） | 停模型 / 断网后问一句 | 该轮库里 0 条；`chat_sessions` 里也不出现这轮标题 |
+| A6 | 标题生成 | 新会话先问 `帮我查一下 5 楼有哪些监控设备` | `select title from chat_sessions` = `5 楼有哪些监控设备`，再问一轮不变 |
+| A7 | 追问态跨重启 | 问缺参数的问题（如 `张三在哪`）→ 重启服务 → 答 `第三个` | 仍能接上；`select pending from chat_sessions` 有 JSON |
+| A8 | 只读历史接口鉴权 | `curl -i http://127.0.0.1:8001/chat/sessions/t1/<sid>/messages` | 不带 token **401**；带 `-H "X-Screen-Token: <SCREEN_TOKEN>"` → 200 |
+| A9 | `CHAT_READ_API=1` 生效 | 同 A8 | 返回 200/401 而不是 **404**（404 = 路由没挂上） |
+| A10 | `.env` 里缩进行真被读到 | 启动日志里找 `AGENT_MODE` 那行 | 不是 `AGENT_MODE=auto … percent=0%` |
+
+### 13.2 B 组：MySQL（本轮新增的表/列没在真库跑过）
+
+| # | 测什么 | 做法 | 预期 |
+|---|---|---|---|
+| B1 | 8 张表自动建 | 起 `mysql:8.0`；`.env` 设 `MEMORY_DB_BACKEND=mysql`、`MEMORY_STORE_URL_MYSQL=mysql+pymysql://root:pw@127.0.0.1:3307/agentic?charset=utf8mb4`；启动 | 日志 `[db] 后端 MySQL: …`（掩码）；库里有 `chat_messages`、`chat_sessions`、6 张 `t_*` |
+| B2 | 列类型 | `SHOW CREATE TABLE chat_sessions;` | `title varchar(64) NOT NULL DEFAULT ''`；`created_at`/`updated_at` 是 **double**（`float` 会把 1.7e9 的秒级时间戳压成小时精度） |
+| B3 | 老库补列（MySQL） | 手建一张无 `title` 的 `chat_sessions` 再启动 | `ALTER TABLE` 成功、日志打"已补列"、老数据保留 |
+| B4 | 中文不丢 | 写一条中文消息 + 中文标题，再读回 | 不乱码（依赖 `charset=utf8mb4`） |
+| B5 | 三条链路对齐 | 在 MySQL 后端重跑 A3 / A6 / A7 | 结果与 SQLite 一致 |
+
+### 13.3 C 组：sidecar / Java（本机没 `mvn`，改动一行都没编译过）
+
+| # | 测什么 | 命令 | 预期 |
+|---|---|---|---|
+| C1 | 编译 | `cd mcp-sidecar && mvn -q compile` | 无错误，重点看 `ChatHistoryProxyController.java` |
+| C2 | 端口白名单单测 | `mvn -q -Dtest=EndpointPortGuardFilterTest test` | 全绿，含新增的 `publicPort_allowsAdminApiAndChatHistory` |
+| C3 | 代理转发 | `curl -i -H "X-Screen-Token: <SCREEN_TOKEN>" http://127.0.0.1:2222/chat/sessions/t1/<sid>/messages` | 200 + JSON；不带 token → 401 |
+| C4 | 非 GET 被拒 | `curl -X POST …/chat/sessions/t1/<sid>/messages` | 405 |
+| C5 | 路径穿越被拒 | `curl --path-as-is 'http://127.0.0.1:2222/chat/sessions/../admin/api/overview'` | 404 |
+| C6 | 服务令牌覆盖 | 请求自带 `X-Admin-Token: fake` | 不被信任（sidecar 用自己配的值覆盖） |
+| C7 | nginx 一路 | 生产形态：nginx `location ^~ /chat/sessions/` 生效后从外部访问 | 200/401；8001 仍不可外部直连 |
+
+### 13.4 建议顺序
+
+1. **A1 → A3 → A4**（起服务、建表、落库、满 24 条仍落库）—— 一次排掉本轮最大的两个 bug 风险
+2. **A6 + A8**（标题、鉴权）
+3. **C1 + C2**（有 Maven 的机器先编过，再谈 C3–C7）
+4. **B1 + B2**（MySQL 建表与列类型）
+5. 其余（A2/A5/A7/A9/A10、B3–B5、C3–C7）按需
