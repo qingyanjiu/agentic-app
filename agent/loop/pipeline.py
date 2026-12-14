@@ -42,10 +42,18 @@ class Session:
     pending: Pending | None = None
     pending_loaded: bool = False
     max_history: int = 12
+    # 本轮 add_turn 加进来的消息（供 ws_bridge 落盘用）。
+    # 不能用 `history[len_before:]` 取增量：history 攒满 max_history*2 之后
+    # add_turn 会截断，长度不再变化，差值恒为空 —— 落库会在那一刻永久停摆。
+    new_turn: list[dict] = field(default_factory=list)
 
     def add_turn(self, user: str, assistant: str) -> None:
-        self.history.append({"role": "user", "content": user})
-        self.history.append({"role": "assistant", "content": assistant})
+        pair = [
+            {"role": "user", "content": user},
+            {"role": "assistant", "content": assistant},
+        ]
+        self.history.extend(pair)
+        self.new_turn.extend(pair)
         if len(self.history) > self.max_history * 2:
             self.history = self.history[-(self.max_history * 2):]
 

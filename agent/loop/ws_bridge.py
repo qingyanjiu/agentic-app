@@ -274,7 +274,6 @@ async def handle_chat(
     # 保证每个会话只读一次库，否则每轮都要多查一次。
     if not session.pending_loaded:
         await asyncio.to_thread(restore_pending, session)
-    history_before = len(session.history)
     cancel = asyncio.Event()
     _active_cancels[f"{user_id}:{session_id}"] = cancel
     logger.info(
@@ -337,16 +336,23 @@ async def handle_chat(
         # 本轮结束（正常/异常/被停止）都要摘掉，否则 request_stop 会打到已结束的轮次
         _active_cancels.pop(f"{user_id}:{session_id}", None)
 
+    # 本轮新增的消息一律从 `session.new_turn` 取，**不能**用 `history[before:]`
+    # 差值：history 攒满 `max_history*2` 之后 `add_turn` 会截断，长度不再变化
+    # → 差值恒为空 → 落库从那一刻起永久停摆（2026-12-14 实测：恢复 24 条后
+    # 所有轮次都不再写盘，而且没有任何报错）。
+    new_messages = list(session.new_turn)
+    session.new_turn.clear()
+
     # 本轮没拿到可用结果（模型调用失败 / 工具报错 / L2 步数用尽）就整轮丢掉：
-    # 内存 history 截回本轮开始，也不写盘。错误话术（"模型调用失败：..."、
+    # 内存 history 撤掉本轮、也不写盘。错误话术（"模型调用失败：..."、
     # "查询失败：..."）留在库里，下一轮还原时模型会把它当既有事实接着编，
     # 代价比"用户重问一遍"高得多。
     if result.failed:
-        del session.history[history_before:]
-
-    # 本轮新增的消息写盘（answered / asked / aborted 都记）：只写真的进了 history 的部分，
-    # 所以不需要在每个 stop_reason 分支各写一次。handoff 不写（专用链路自己管上下文）。
-    new_messages = session.history[history_before:]
+        if new_messages:
+            drop = min(len(new_messages), len(session.history))
+            if drop:
+                del session.history[len(session.history) - drop:]
+        new_messages = []
     if result.stop_reason != "handoff" and new_messages:
         try:
             await asyncio.to_thread(persist_messages, session, new_messages)
