@@ -75,7 +75,7 @@ import httpx
 logger = logging.getLogger(__name__)
 
 DEFAULT_RETRIEVAL_PATH = "/v1/api_key/datasets/draft"
-DEFAULT_TOP_K = 5
+DEFAULT_TOP_K = 10
 DEFAULT_TIMEOUT = 20.0
 DEFAULT_SEGMENT_MAX_CHARS = 800
 # 混合检索权重，对应平台界面 Hybrid Search 的「SEMANTIC x / KEYWORD y」；
