@@ -1,23 +1,28 @@
-"""运营概览：`GET /admin/api/overview`。
+"""`GET /admin/api/overview`：轮次、会话数、新增会话、首字/总时长分位。
 
 数据源是 `t_chat_event`（`memory/chat_event_store.py` 写入，一轮对话一行）：
 - 会话数 / 新增会话数：包含 L0 规则直出、不调模型的轮次；
 - 首字时长、总时长：平均 + P50/P95，只统计 `status='ok'`；
 - 报告生成没有 `answer` 事件，`first_token_ms` 为空，只计入总时长。
 
-时间口径、鉴权与 `/admin/api/token` 一致。
+会话数取「事件表 ∪ Token 表」：`t_chat_event` 是后加的，历史轮次只有
+`t_token_usage` 里有 `session_id`，不能因此显示 0。
+
+时间口径、鉴权与 `/admin/api/token` 一致。改造前这里是裸 sqlite3 只读连接
++ SQLite 方言时间条件；现在走 `db/database.py`，SQLite / MySQL 同一套 SQL。
 """
 from __future__ import annotations
 
 import logging
 import math
-import sqlite3
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
+from sqlalchemy import text
 
+from admin_api import ranges
 from admin_api.auth import require_screen_access
-from admin_api.ranges import FIRST_SEEN_SQL, RANGE_SQL
+from db import database
 from utils.connection_manager import manager
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
@@ -30,10 +35,21 @@ router = APIRouter(
 )
 
 
-def _connect() -> sqlite3.Connection:
-    return sqlite3.connect(
-        f"file:{MEMORY_STORE_PATH_SQLITE}?mode=ro", uri=True, timeout=5
-    )
+def _fetch_all(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+        return [dict(row) for row in session.execute(text(sql), params).mappings().all()]
+
+
+def _fetch_one(sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+    with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+        row = session.execute(text(sql), params).mappings().first()
+    return dict(row) if row else None
+
+
+def _fetch_scalar(sql: str, params: dict[str, Any]) -> Any:
+    with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+        row = session.execute(text(sql), params).first()
+    return row[0] if row else None
 
 
 def _percentile(values: list[int], p: float) -> int | None:
@@ -78,69 +94,69 @@ def _empty(range_name: str, live: dict[str, Any] | None = None) -> dict[str, Any
     }
 
 
+# 会话活动的两张源表合并；`first_seen` 靠下面的 MIN(ts) 算
+_ACTIVITY_CTE = """
+    WITH activity AS (
+        SELECT session_id, ts FROM t_chat_event
+        WHERE session_id IS NOT NULL
+        UNION ALL
+        SELECT session_id, ts FROM t_token_usage
+        WHERE session_id IS NOT NULL
+    )
+"""
+
+
 @router.get("/overview")
 def overview(
     range: str = Query(default="today", pattern="^(today|7d|30d|all)$"),
 ) -> dict[str, Any]:
-    where = RANGE_SQL[range]
-    first_seen_where = FIRST_SEEN_SQL[range]
+    where, params = ranges.where(range)
+    first_seen_where, first_seen_params = ranges.where(range, "first_seen")
 
     try:
-        conn = _connect()
-        conn.row_factory = sqlite3.Row
-        try:
-            summary = conn.execute(
-                f"""
-                SELECT
-                    COUNT(*)            AS turns,
-                    COUNT(DISTINCT request_id) AS requests,
-                    SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_turns,
-                    SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errors
-                FROM t_chat_event
-                WHERE {where}
-                """
-            ).fetchone()
+        summary = _fetch_one(
+            f"""
+            SELECT
+                COUNT(*)            AS turns,
+                COUNT(DISTINCT request_id) AS requests,
+                SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_turns,
+                SUM(CASE WHEN status != 'ok' THEN 1 ELSE 0 END) AS errors
+            FROM t_chat_event
+            WHERE {where}
+            """,
+            params,
+        )
 
-            # 会话数取「事件表 ∪ Token 表」：t_chat_event 是本次新增的，
-            # 历史轮次只有 t_token_usage 里有 session_id，不能因此显示 0。
-            activity_cte = """
-                WITH activity AS (
-                    SELECT session_id, ts FROM t_chat_event
-                    WHERE session_id IS NOT NULL
-                    UNION ALL
-                    SELECT session_id, ts FROM t_token_usage
-                    WHERE session_id IS NOT NULL
-                )
-            """
-            sessions = conn.execute(
-                f"""
-                {activity_cte}
-                SELECT COUNT(DISTINCT session_id) FROM activity WHERE {where}
-                """
-            ).fetchone()[0]
+        sessions = _fetch_scalar(
+            f"""
+            {_ACTIVITY_CTE}
+            SELECT COUNT(DISTINCT session_id) FROM activity WHERE {where}
+            """,
+            params,
+        )
 
-            new_sessions = conn.execute(
-                f"""
-                {activity_cte}
-                SELECT COUNT(*) FROM (
-                    SELECT session_id, MIN(ts) AS first_seen
-                    FROM activity
-                    GROUP BY session_id
-                )
-                WHERE {first_seen_where}
-                """
-            ).fetchone()[0]
+        new_sessions = _fetch_scalar(
+            f"""
+            {_ACTIVITY_CTE}
+            SELECT COUNT(*) FROM (
+                SELECT session_id, MIN(ts) AS first_seen
+                FROM activity
+                GROUP BY session_id
+            ) AS first_seen_table
+            WHERE {first_seen_where}
+            """,
+            first_seen_params,
+        )
 
-            latency_rows = conn.execute(
-                f"""
-                SELECT first_token_ms, total_ms
-                FROM t_chat_event
-                WHERE {where} AND status = 'ok'
-                """
-            ).fetchall()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
+        latency_rows = _fetch_all(
+            f"""
+            SELECT first_token_ms, total_ms
+            FROM t_chat_event
+            WHERE {where} AND status = 'ok'
+            """,
+            params,
+        )
+    except Exception as exc:
         logger.warning("[admin] 概览查询失败（可能表还没建）: %s", exc)
         # 连接数是进程内实时值，不依赖表，表坏了也照样返回
         return {"code": 0, "data": _empty(range, manager.stats()), "msg": "no data"}
@@ -154,17 +170,18 @@ def overview(
         int(row["total_ms"]) for row in latency_rows if row["total_ms"] is not None
     ]
 
-    turns = int(summary["turns"] or 0)
-    ok_turns = int(summary["ok_turns"] or 0)
+    summary = summary or {}
+    turns = int(summary.get("turns") or 0)
+    ok_turns = int(summary.get("ok_turns") or 0)
     live = manager.stats()
 
     data = {
         "range": range,
         "turns": turns,
-        "requests": int(summary["requests"] or 0),
+        "requests": int(summary.get("requests") or 0),
         "sessions": int(sessions or 0),
         "new_sessions": int(new_sessions or 0),
-        "errors": int(summary["errors"] or 0),
+        "errors": int(summary.get("errors") or 0),
         "ok_rate": round(ok_turns / turns, 4) if turns else None,
         "avg_first_token_ms": _average(first_values),
         "p50_first_token_ms": _percentile(first_values, 0.50),

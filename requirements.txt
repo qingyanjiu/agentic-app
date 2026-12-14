@@ -30,6 +30,10 @@ jionlp
 # ---- 配置 ----
 PyYAML==6.0.1                   # mcp_client/mcp_server_config.yaml
 
+# ---- 持久化（db/：SQLite / MySQL 双后端）----
+SQLAlchemy==2.0.25
+pymysql>=1.1.2                  # 部署镜像 slim 自带 1.4.6，不锁死小版本
+
 # ---- 报告生成（doc_tools：Word 排版；matplotlib 仅图表用，缺失时降级为表格）----
 python-docx==1.2.0
 matplotlib==3.8.4

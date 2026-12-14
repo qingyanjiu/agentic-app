@@ -52,9 +52,24 @@ def _tables(path) -> set[str]:
 # 建表
 # ============================================================
 
-def test_ensure_table_creates_only_config_table(db_path):
+def test_ensure_table_creates_all_main_tables(db_path):
+    """main 库一次建齐 6 张表：配置、探活、四张埋点。
+
+    改造前每个 store 各自 `executescript` 建自己的表，同一库里有 6 份 DDL；
+    现在统一走 `db/database.py` 的 `init_schema`，两方言共用一份模型，
+    不会出现"SQLite 建过了、MySQL 少一列"这种漂移。
+    """
     store.ensure_table()
-    assert _tables(db_path) == {"t_runtime_config"}
+    assert _tables(db_path) == {
+        "t_runtime_config",
+        "t_topology_probe",
+        "t_chat_event",
+        "t_token_usage",
+        "t_intent_call",
+        "t_conn_sample",
+    }
+    # 对话历史是另一个 kind（SQLite 下是独立文件），不能顺手建到 main 库里
+    assert "chat_messages" not in _tables(db_path)
 
 
 def test_ensure_table_is_idempotent(db_path):

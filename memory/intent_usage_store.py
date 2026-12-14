@@ -17,54 +17,26 @@ L2 是模型自主选工具，一轮里可能查好几个域、同一个域还�
 
 写库原则与 `token_usage_store.py` 一致：
 - 旁路埋点，任何异常都吞掉，不能让对话失败；
-- 短连接 + WAL，每次写入约 1ms；
 - **只有 WebSocket 入口用 `set_turn()` 标过 `request_id` 的轮次才写**，
   CLI / 单测没有这个上下文，不往业务库里写脏数据。
+
+落点由 `db/database.py` 决定（SQLite 默认 / MySQL 可选），表结构见
+`db/models.py` 的 `IntentCall`。
 """
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 
+from db import database
+from db.models import IntentCall
 from memory.token_usage_store import current_turn
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
 
-_CREATE_SQL = """
-CREATE TABLE IF NOT EXISTS t_intent_call (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    request_id TEXT,                  -- 一轮用户提问的 UUID
-    session_id TEXT,
-    user_id TEXT,
-    level TEXT,                       -- L0 / L1 / L2
-    domain TEXT,                      -- 业务域；L0 场景固定为 scene
-    query_type TEXT,                  -- 小模块；L0 场景为命中原因
-    tool TEXT,                        -- loop 工具名
-    total_ms INTEGER,                 -- 这次工具调用的耗时；L0 下发指令记 0
-    status TEXT,                      -- ok / error / timeout / handoff
-    ts TEXT DEFAULT (datetime('now','localtime'))
-);
-CREATE INDEX IF NOT EXISTS idx_intent_ts
-    ON t_intent_call(ts);
-CREATE INDEX IF NOT EXISTS idx_intent_domain
-    ON t_intent_call(domain);
-CREATE INDEX IF NOT EXISTS idx_intent_request
-    ON t_intent_call(request_id);
-"""
-
 _ready = False
 _ready_lock = threading.Lock()
-
-
-def _connect() -> sqlite3.Connection:
-    # 超时比 Token 表短（1s 对 5s）：意图埋点在一次工具调用后同步执行，
-    # 库被锁时宁可丢掉这一条样本，也不能让对话多等几秒。WAL 下写入极少争用。
-    conn = sqlite3.connect(MEMORY_STORE_PATH_SQLITE, timeout=1)
-    conn.execute("PRAGMA busy_timeout=1000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
 
 
 def ensure_table() -> None:
@@ -75,12 +47,7 @@ def ensure_table() -> None:
     with _ready_lock:
         if _ready:
             return
-        conn = _connect()
-        try:
-            conn.executescript(_CREATE_SQL)
-            conn.commit()
-        finally:
-            conn.close()
+        database.init_schema(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE)
         _ready = True
         logger.info("[intent] 表 t_intent_call 已就绪: %s", MEMORY_STORE_PATH_SQLITE)
 
@@ -104,30 +71,20 @@ def record_intent_call(
 
     try:
         ensure_table()
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO t_intent_call
-                    (request_id, session_id, user_id, level, domain, query_type,
-                     tool, total_ms, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    request_id,
-                    turn.get("session_id") or None,
-                    turn.get("user_id") or None,
-                    level or None,
-                    domain or None,
-                    query_type or None,
-                    tool or None,
-                    int(total_ms) if total_ms is not None else None,
-                    status or "ok",
-                ),
+        with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+            session.add(
+                IntentCall(
+                    request_id=request_id,
+                    session_id=turn.get("session_id") or None,
+                    user_id=turn.get("user_id") or None,
+                    level=level or None,
+                    domain=domain or None,
+                    query_type=query_type or None,
+                    tool=tool or None,
+                    total_ms=int(total_ms) if total_ms is not None else None,
+                    status=status or "ok",
+                )
             )
-            conn.commit()
-        finally:
-            conn.close()
         return True
     except Exception as exc:  # 埋点失败绝不能影响主流程
         logger.debug("[intent] 写入失败（已忽略）: %s", exc)

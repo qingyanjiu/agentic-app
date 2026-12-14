@@ -1,59 +1,25 @@
-"""`t_chat_event`：一轮对话一行，记录首字/总时长与会话维度。
+"""`t_chat_event`：一轮对话的耗时事件（首字时长 / 总时长 / 档位）。
 
-和 `t_token_usage` 的分工：
-- Token 表按「一次模型调用」记，一轮提问可能多行；
-- 事件表按「一次用户提问」记，一轮只有一行，所以能直接算：
-  - 今日会话数 / 新增会话数（含 L0 规则直出、不调模型的轮次）；
-  - 平均首字时长、平均总时长、P50/P95、成功率。
+一行一次提问，写失败静默：埋点不能影响对话。
 
-数据来源是 WebSocket 入口的 `TurnTimedWebSocket`（`utils/turn_timer.py`），
-不依赖 `t_chat_session`，因此 loop 链路不回写会话历史也照样能统计。
-
-写库失败静默，埋点不能影响对话。
+落点由 `db/database.py` 决定：默认 SQLite 的 `memory_store.db`，
+`MEMORY_DB_BACKEND=mysql` 时是连接串指向的库。表结构见 `db/models.py`
+的 `ChatEvent`（两方言共用一份模型）。
 """
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
-from typing import Any
 
+from db import database
+from db.models import ChatEvent
 from memory.token_usage_store import current_turn
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
 
-_CREATE_SQL = """
-CREATE TABLE IF NOT EXISTS t_chat_event (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    request_id TEXT,                  -- 一轮提问的 UUID
-    session_id TEXT,
-    user_id TEXT,
-    level TEXT,                       -- L0 / L1 / L2；旧链路为空
-    domain TEXT,                      -- 专题，当前未填
-    query_type TEXT,                  -- 小模块，当前未填
-    first_token_ms INTEGER,           -- 第一个 answer 事件耗时；无 answer 的行为空
-    total_ms INTEGER,                 -- 收到 payload 到 status=done
-    status TEXT,                      -- ok / error
-    ts TEXT DEFAULT (datetime('now','localtime'))
-);
-CREATE INDEX IF NOT EXISTS idx_chat_event_ts
-    ON t_chat_event(ts);
-CREATE INDEX IF NOT EXISTS idx_chat_event_request
-    ON t_chat_event(request_id);
-CREATE INDEX IF NOT EXISTS idx_chat_event_session
-    ON t_chat_event(session_id);
-"""
-
 _ready = False
 _ready_lock = threading.Lock()
-
-
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(MEMORY_STORE_PATH_SQLITE, timeout=5)
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
 
 
 def ensure_table() -> None:
@@ -63,12 +29,7 @@ def ensure_table() -> None:
     with _ready_lock:
         if _ready:
             return
-        conn = _connect()
-        try:
-            conn.executescript(_CREATE_SQL)
-            conn.commit()
-        finally:
-            conn.close()
+        database.init_schema(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE)
         _ready = True
         logger.info("[event] 表 t_chat_event 已就绪: %s", MEMORY_STORE_PATH_SQLITE)
 
@@ -93,30 +54,20 @@ def record_chat_event(
 
     try:
         ensure_table()
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO t_chat_event
-                    (request_id, session_id, user_id, level, domain, query_type,
-                     first_token_ms, total_ms, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    request_id or None,
-                    session_id or None,
-                    user_id or None,
-                    level or None,
-                    domain or None,
-                    query_type or None,
-                    int(first_token_ms) if first_token_ms is not None else None,
-                    int(total_ms) if total_ms is not None else None,
-                    status or "ok",
-                ),
+        with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+            session.add(
+                ChatEvent(
+                    request_id=request_id or None,
+                    session_id=session_id or None,
+                    user_id=user_id or None,
+                    level=level or None,
+                    domain=domain or None,
+                    query_type=query_type or None,
+                    first_token_ms=int(first_token_ms) if first_token_ms is not None else None,
+                    total_ms=int(total_ms) if total_ms is not None else None,
+                    status=status or "ok",
+                )
             )
-            conn.commit()
-        finally:
-            conn.close()
         return True
     except Exception as exc:  # 埋点失败绝不能影响对话
         logger.debug("[event] 写入失败（已忽略）: %s", exc)

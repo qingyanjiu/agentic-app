@@ -1,0 +1,185 @@
+"""全部 ORM 模型：SQLite 与 MySQL **共用一份**。
+
+## 两个刻意的选择
+
+1. **列宽取「够用且能建索引」**：MySQL 的 VARCHAR 必须给长度，utf8mb4 下
+   复合索引还有 3072 字节上限，所以 user_id / session_id / request_id 这类
+   键列统一 64，模型名 96，正文字段才用 TEXT。
+2. **`ts` 用定长字符串 `YYYY-MM-DD HH:MM:SS`，不用 DATETIME**：写入端本来
+   存的就是本地时间字符串，两方言下按字典序比较等价于按时间比较。
+   查询的时间边界（今天 0 点、N 分钟前）由 Python 侧算好当参数传入，
+   不依赖 `date('now','localtime')` / `NOW()` 这类方言函数。
+   好处是同一句 SQL 两边都能跑，坏处是时区跟随进程本地时间——与改造前一致。
+
+`chat_messages` 是唯一不在 `memory_store.db` 里的表（历史原因：对话历史
+先行落盘），SQLite 下仍然独立成 `chat_history.db`；MySQL 下与其它表同库。
+"""
+from __future__ import annotations
+
+from sqlalchemy import (
+    Column,
+    Float,
+    Index,
+    Integer,
+    String,
+    Text,
+)
+
+from db.base import Base
+from db.database import now_str
+
+# ============================================================
+# 对话历史（chat_history.db / MySQL 同库）
+# ============================================================
+
+
+class ChatMessage(Base):
+    """喂给模型的对话历史，一行一条消息。
+
+    `created_at` 是 unix 秒（REAL/DOUBLE）：保留原语义，便于按天清理。
+    注意 MySQL 的 `FLOAT` 只有 24 位尾数，装不下 1.7e9 的秒级时间戳，
+    会退化成小时精度——所以显式 `Float(precision=53)` 让它生成 DOUBLE。
+    """
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        Index("idx_chat_session", "user_id", "session_id", "id"),
+        Index("idx_chat_created", "created_at"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String(64), nullable=False)
+    session_id = Column(String(64), nullable=False)
+    role = Column(String(16), nullable=False)
+    content = Column(Text, nullable=False)
+    created_at = Column(Float(precision=53), nullable=False)
+
+
+# ============================================================
+# 埋点与统计（全都落 memory_store.db / 同一个 MySQL 库）
+# ============================================================
+
+
+class ChatEvent(Base):
+    """一轮对话的耗时事件（首字时长 / 总时长 / 档位）。"""
+
+    __tablename__ = "t_chat_event"
+    __table_args__ = (
+        Index("idx_chat_event_ts", "ts"),
+        Index("idx_chat_event_request", "request_id"),
+        Index("idx_chat_event_session", "session_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(String(64))
+    session_id = Column(String(64))
+    user_id = Column(String(64))
+    level = Column(String(16))          # L0 / L1 / L2；旧链路为空
+    domain = Column(String(32))         # 专题
+    query_type = Column(String(32))     # 小模块
+    first_token_ms = Column(Integer)
+    total_ms = Column(Integer)
+    status = Column(String(16))         # ok / error
+    ts = Column(String(19), nullable=False, default=now_str)
+
+
+class IntentCall(Base):
+    """每次工具/意图调用的明细。"""
+
+    __tablename__ = "t_intent_call"
+    __table_args__ = (
+        Index("idx_intent_ts", "ts"),
+        Index("idx_intent_domain", "domain"),
+        Index("idx_intent_request", "request_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(String(64))
+    session_id = Column(String(64))
+    user_id = Column(String(64))
+    level = Column(String(16))
+    domain = Column(String(32))
+    query_type = Column(String(32))
+    tool = Column(String(64))
+    total_ms = Column(Integer)
+    status = Column(String(16))         # ok / error / timeout / handoff
+    ts = Column(String(19), nullable=False, default=now_str)
+
+
+class TokenUsage(Base):
+    """每次模型调用的 token 用量。"""
+
+    __tablename__ = "t_token_usage"
+    __table_args__ = (
+        Index("idx_token_ts", "ts"),
+        Index("idx_token_session", "session_id"),
+        Index("idx_token_request", "request_id"),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    request_id = Column(String(64))
+    session_id = Column(String(64))
+    user_id = Column(String(64))
+    model = Column(String(96))
+    prompt_tokens = Column(Integer)
+    completion_tokens = Column(Integer)
+    total_tokens = Column(Integer)
+    source = Column(String(32))         # loop / graph / kb / gen_doc / ollama
+    estimated = Column(Integer, default=0)   # 1 = 本地估算，不是服务端返回
+    ts = Column(String(19), nullable=False, default=now_str)
+
+
+class ConnSample(Base):
+    """在线连接数的定时采样。"""
+
+    __tablename__ = "t_conn_sample"
+    __table_args__ = (Index("idx_conn_sample_ts", "ts"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    connections = Column(Integer, nullable=False, default=0)
+    users = Column(Integer, nullable=False, default=0)
+    opened_total = Column(Integer, nullable=False, default=0)
+    ts = Column(String(19), nullable=False, default=now_str)
+
+
+class TopologyProbe(Base):
+    """逐跳探活的采样点：一行一个采样。
+
+    `ok` 存 0/1 而不是 BOOLEAN：SQLite 没有布尔类型，MySQL 的 TINYINT(1)
+    与 0/1 等价，存整数两边读法一致。
+    """
+
+    __tablename__ = "t_topology_probe"
+    __table_args__ = (Index("idx_topology_hop_ts", "hop", "ts"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    hop = Column(String(16), nullable=False)     # client / sidecar / agent / mcp / platform
+    ok = Column(Integer, nullable=False, default=0)
+    latency_ms = Column(Integer)                 # NULL = 未采到或失败
+    source = Column(String(16), nullable=False, default="server")  # server / client / sidecar
+    detail = Column(Text)                        # JSON
+    ts = Column(String(19), nullable=False, default=now_str)
+
+
+# ============================================================
+# 运行时配置
+# ============================================================
+
+
+class RuntimeConfig(Base):
+    """配置项覆盖值：一行一项。
+
+    主键是 `name` 而不是自增 id：本分支先前已用 sqlite3 建过
+    `t_runtime_config(name PRIMARY KEY, value, updated_at)`，保持同名同结构，
+    老库不用迁移；MySQL 下 VARCHAR(64) 作主键同样成立。
+
+    `value` 用 TEXT：KB_DATASET_IDS 这类逗号串长度不可控。
+    `updated_at` 用字符串，由 Python 侧写，避免 `ON UPDATE CURRENT_TIMESTAMP`
+    这种 MySQL 方言特性。
+    """
+
+    __tablename__ = "t_runtime_config"
+
+    name = Column(String(64), primary_key=True)
+    value = Column(Text, nullable=False, default="")
+    updated_at = Column(String(19), nullable=False, default=now_str)

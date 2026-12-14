@@ -1,54 +1,36 @@
-"""LLM Token 用量落库。
+"""`t_token_usage`：每次模型调用一行的 token 用量。
 
-为什么不复用 `MemoryPersistorSqlite`：
-- 会话持久化的后端由 `global_config.json` 的 `memory_persistor.type` 决定，
-  本地默认是 `json`，这时 `MemoryPersistorSqlite.init_db()` 根本不会执行；
-- Token 埋点必须与"当前选了哪个会话后端"无关，所以这里自己建表。
+## 为什么单独一张表
 
-表与 `t_chat_session` / `t_chat_content` 在同一个 SQLite 文件
-（`utils.static.MEMORY_STORE_PATH_SQLITE`）里，统计时可以直接按 session_id 关联。
+一条 `t_chat_event` 对应一轮提问，而一轮里可能调好几次模型（意图识别、L2 的
+每次工具循环、知识库回答）。成本核算要按调用粒度算，所以 token 单独落表，
+靠 `request_id` 与轮次关联。
 
-写库原则：
-- 埋点是旁路，任何异常都吞掉，不能让对话请求失败；
-- 一次模型调用写一行（loop 一轮可能调用多次模型）；
-- 每次写入用短连接 + WAL，避免多线程/多任务共用连接。
+## 本轮上下文
 
-注意：本模块是同步 sqlite3 调用，单次写入耗时约 1ms，直接在 async 代码里
-调用可以接受；流量上来后再考虑 asyncio.to_thread 或队列批量写。
+`set_turn()` 把 user / session / request_id / source 放进 contextvar，
+同一轮里所有 `record_usage()` 自动带上，调用方不用层层传参。
+`asyncio.create_task` 会复制当前上下文，所以 loop 启动的子任务也能读到。
+
+## 落点
+
+由 `db/database.py` 决定：默认 SQLite 的 `memory_store.db`，
+`MEMORY_DB_BACKEND=mysql` 时是连接串指向的库。表结构见 `db/models.py`
+的 `TokenUsage`（两方言共用一份模型）。
+
+写库失败只打 debug：埋点不能影响对话。
 """
 from __future__ import annotations
 
 import contextvars
 import logging
-import sqlite3
 import threading
 
+from db import database
+from db.models import TokenUsage
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
-
-# 与 memory_persistor_sqlite.py / docs/运营后台大屏开发计划.md 的表结构保持一致
-_CREATE_SQL = """
-CREATE TABLE IF NOT EXISTS t_token_usage (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    request_id TEXT,                  -- 一次用户提问的 UUID，同一轮多次模型调用共用
-    session_id TEXT,                  -- 会话 ID
-    user_id TEXT,                     -- 用户 ID
-    model TEXT,                       -- 实际调用的模型名
-    prompt_tokens INTEGER,            -- 输入 token
-    completion_tokens INTEGER,        -- 输出 token
-    total_tokens INTEGER,             -- 合计
-    source TEXT,                      -- loop / graph / gen_doc / asr / ollama
-    estimated INTEGER DEFAULT 0,      -- 1 = 本地估算，不是服务端返回
-    ts TEXT DEFAULT (datetime('now','localtime'))
-);
-CREATE INDEX IF NOT EXISTS idx_token_ts
-    ON t_token_usage(ts);
-CREATE INDEX IF NOT EXISTS idx_token_session
-    ON t_token_usage(session_id);
-CREATE INDEX IF NOT EXISTS idx_token_request
-    ON t_token_usage(request_id);
-"""
 
 # 当前这一轮的 user/session/request_id。写库时自动带上，调用方不用层层传参。
 _turn: contextvars.ContextVar[dict] = contextvars.ContextVar("token_turn", default={})
@@ -94,14 +76,6 @@ def current_source(default: str = "") -> str:
     return str((_turn.get() or {}).get("source") or default)
 
 
-def _connect() -> sqlite3.Connection:
-    conn = sqlite3.connect(MEMORY_STORE_PATH_SQLITE, timeout=5)
-    conn.execute("PRAGMA busy_timeout=5000")
-    # WAL 是库级设置，重复执行无副作用；能显著降低读写并发时的 locked 概率
-    conn.execute("PRAGMA journal_mode=WAL")
-    return conn
-
-
 def ensure_table() -> None:
     """建表（幂等）。首次写入时也会自动调用。"""
     global _ready
@@ -110,12 +84,7 @@ def ensure_table() -> None:
     with _ready_lock:
         if _ready:
             return
-        conn = _connect()
-        try:
-            conn.executescript(_CREATE_SQL)
-            conn.commit()
-        finally:
-            conn.close()
+        database.init_schema(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE)
         _ready = True
         logger.info("[token] 表 t_token_usage 已就绪: %s", MEMORY_STORE_PATH_SQLITE)
 
@@ -141,30 +110,20 @@ def record_usage(
 
     try:
         ensure_table()
-        conn = _connect()
-        try:
-            conn.execute(
-                """
-                INSERT INTO t_token_usage
-                    (request_id, session_id, user_id, model, prompt_tokens,
-                     completion_tokens, total_tokens, source, estimated)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    turn.get("request_id") or None,
-                    turn.get("session_id") or None,
-                    turn.get("user_id") or None,
-                    model or "",
-                    prompt,
-                    completion,
-                    total,
-                    source or "",
-                    1 if estimated else 0,
-                ),
+        with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+            session.add(
+                TokenUsage(
+                    request_id=turn.get("request_id") or None,
+                    session_id=turn.get("session_id") or None,
+                    user_id=turn.get("user_id") or None,
+                    model=model or "",
+                    prompt_tokens=prompt,
+                    completion_tokens=completion,
+                    total_tokens=total,
+                    source=source or "",
+                    estimated=1 if estimated else 0,
+                )
             )
-            conn.commit()
-        finally:
-            conn.close()
         return True
     except Exception as exc:  # 埋点失败绝不能影响主流程
         logger.debug("[token] 写入失败（已忽略）: %s", exc)

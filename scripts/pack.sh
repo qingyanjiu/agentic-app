@@ -107,10 +107,11 @@ fi
 LISTING="$(unzip -Z1 "$OUT" || true)"
 for need in "memory/session_state.py" "memory/chat_store.py" \
     "memory/topology_store.py" "memory/runtime_config_store.py" \
+    "db/__init__.py" "db/base.py" "db/database.py" "db/models.py" \
     "agent/loop/agent.py" "agent/loop/ws_bridge.py" \
     "mcp_client/knowledge_http_client.py" "mcp_client/knowledge_mcp_client.py" \
     "utils/topology_probe.py" "runtime_config.py" \
-    "admin_api/config.py" "admin_api/topology.py" \
+    "admin_api/config.py" "admin_api/topology.py" "admin_api/ranges.py" \
     "models/llm.py" "app.py"; do
     if printf '%s\n' "$LISTING" | grep -qx "$need"; then
         echo "  [ok] 包含 $need"
