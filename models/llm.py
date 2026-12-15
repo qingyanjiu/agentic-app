@@ -23,7 +23,7 @@
 | `LLM_TYPE` | `openai` / `ollama` | `openai` |
 | `LLM_BASE_URL` | 接口地址 | openai: `https://api.deepseek.com/v1`<br>ollama: `http://localhost:11434` |
 | `LLM_MODEL` | 模型名 | openai: `deepseek-flash`<br>ollama: `qwen3:8b` |
-| `LLM_API_KEY` | 密钥 | 缺省回退 `OPENAI_API_KEY`；ollama 可留空 |
+| `LLM_API_KEY` | 密钥（唯一要填的一个） | 留空才回退旧名 `OPENAI_API_KEY`；ollama 可留空 |
 | `LLM_REASONING_EFFORT` | `low` / `high` / `max` / `off`（off = 不传该字段） | `low` |
 | `LLM_THINKING` | `enabled` / `disabled` / `off`（off = 不传 `extra_body.thinking`） | `disabled` |
 

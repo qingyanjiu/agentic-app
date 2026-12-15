@@ -48,7 +48,7 @@ def _resolve_client() -> tuple[AsyncOpenAI, str]:
     model = os.getenv("LLM_MODEL") or "deepseek-chat"
     if not api_key:
         raise SystemExit(
-            "缺少模型凭证：请设置 LLM_API_KEY（或 OPENAI_API_KEY）"
+            "缺少模型凭证：请设置 LLM_API_KEY"
         )
     return AsyncOpenAI(base_url=base_url, api_key=api_key), model
 

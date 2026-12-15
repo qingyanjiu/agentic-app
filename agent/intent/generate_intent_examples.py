@@ -50,15 +50,15 @@ except ImportError:
 # DeepSeek API 配置（与项目 models/llm.py 保持一致）
 # ============================================================
 _MODEL_URL = "https://api.deepseek.com"
-API_KEY = os.getenv("OPENAI_API_KEY", "")
+API_KEY = os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY", "")
 LLM_MODEL = "deepseek-v4-flash"
 BASE_URL = _MODEL_URL if _MODEL_URL.endswith("/v1") else _MODEL_URL.rstrip("/") + "/v1"
 
 if not API_KEY or "xxxx" in API_KEY or len(API_KEY) < 10:
     raise ValueError(
         "请在环境变量中设置真实的 API Key：\n"
-        "  读取 OPENAI_API_KEY\n"
-        "例如：set OPENAI_API_KEY=sk-xxx"
+        "  读取 LLM_API_KEY（旧名 OPENAI_API_KEY 兼容）\n"
+        "例如：export LLM_API_KEY=sk-xxx"
     )
 
 if _NEW_OPENAI:
