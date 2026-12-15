@@ -109,7 +109,12 @@ def test_sqlite_paths_by_kind(monkeypatch):
 TABLES = list(models.Base.metadata.sorted_tables)
 
 
-def test_eight_tables_registered():
+def test_seven_tables_registered():
+    """7 张表：对话历史 2 + 埋点 4 + 运行时配置 1。
+
+    探活样本（原 `t_topology_probe`）自 2026-12-15 起存进程内存环形缓冲
+    （`memory/topology_store.py`），不再占用数据库表。
+    """
     names = {table.name for table in TABLES}
     assert names == {
         "chat_messages",
@@ -118,9 +123,9 @@ def test_eight_tables_registered():
         "t_intent_call",
         "t_token_usage",
         "t_conn_sample",
-        "t_topology_probe",
         "t_runtime_config",
     }
+    assert "t_topology_probe" not in names
 
 
 @pytest.mark.parametrize("table", TABLES, ids=lambda t: t.name)

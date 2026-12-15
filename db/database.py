@@ -252,7 +252,6 @@ def init_schema(kind: str = KIND_MAIN, path: str | None = None) -> None:
             models.IntentCall.__table__,
             models.TokenUsage.__table__,
             models.ConnSample.__table__,
-            models.TopologyProbe.__table__,
             models.RuntimeConfig.__table__,
         ]
     engine = get_engine(kind, path)

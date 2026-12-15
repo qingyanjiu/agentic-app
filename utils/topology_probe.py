@@ -15,7 +15,7 @@ sidecar 和 Agent 分开两跳：
 
 两跳各自写一行，大屏分别显示，不再把 sidecar 加进 Agent。
 
-所有探测失败只记 debug，不影响对话；写库失败同样静默。
+所有探测失败只记 debug，不影响对话；样本写进进程内存环形缓冲（不落库），写入失败同样静默。
 """
 from __future__ import annotations
 
@@ -57,6 +57,16 @@ def probe_interval() -> float:
     except ValueError:
         value = _DEFAULT_INTERVAL
     return min(max(value, _MIN_INTERVAL), _MAX_INTERVAL)
+
+
+def probe_enabled() -> bool:
+    """是否启动后台探活：`TOPOLOGY_PROBE_ENABLED`，默认开（空串也按开）。
+
+    多实例部署时除一台外其余设 `0`：探活样本存进程内存，只有开着的那台有数据，
+    `/admin/api/system/topology` 与 `/admin/api/platform-probe` 要固定路由到那台。
+    """
+    raw = _env("TOPOLOGY_PROBE_ENABLED", "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
 
 
 def _sidecar_url() -> str:
@@ -384,6 +394,9 @@ _sampler_task: asyncio.Task | None = None
 def start_sampler() -> asyncio.Task | None:
     """启动后台探测任务；进程内只允许一个。"""
     global _sampler_task
+    if not probe_enabled():
+        logger.info("[topo] TOPOLOGY_PROBE_ENABLED=0，跳过逐跳探活")
+        return None
     if _sampler_task is not None and not _sampler_task.done():
         return _sampler_task
     try:

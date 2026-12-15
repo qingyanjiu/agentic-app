@@ -255,16 +255,10 @@ async def startup():
     except Exception as exc:  # 配置表不可用不能拖垮启动
         logger.warning(f"[startup] 运行时配置表初始化失败（沿用环境变量）: {exc}")
 
-    # 逐跳探活：建表 + 清理过期样本 + 起后台探测。
-    # 只写统计表，不改任何对话链路；探测失败也不会影响服务启动。
+    # 逐跳探活：起后台探测（样本存进程内存环形缓冲，不落库）。
+    # 只写内存统计，不改任何对话链路；探测失败也不会影响服务启动。
+    # 多实例部署时除一台外设 TOPOLOGY_PROBE_ENABLED=0（见 utils/topology_probe.py）。
     try:
-        from memory.topology_store import (
-            ensure_table as ensure_topology_table,
-            cleanup as cleanup_topology_samples,
-        )
-
-        ensure_topology_table()
-        cleanup_topology_samples()
         start_topology_sampler()
     except Exception as exc:  # 探活起不来不影响对话
         logger.warning(f"[startup] 逐跳探活初始化失败（忽略）: {exc}")

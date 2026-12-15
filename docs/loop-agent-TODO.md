@@ -2,7 +2,7 @@
 
 > 状态：本文只记**未实施**的后续项（T18 已完成，见第 7 节）
 > 前置条件：loop 主链路已上线（`feature/loop-only`：legacy / langchain 已整体移除，见 `docs/架构文档.md`）
-> 更新日期：2026-12-14（T21 会话标题、T22 追问态落盘已完成；新增 T23~T30，本轮改动的回归清单见第 13 节）
+> 更新日期：2026-12-15（探活样本改存进程内存、`t_topology_probe` 表已删、新增 `TOPOLOGY_PROBE_ENABLED`；见 `docs/架构文档.md` §9.4）
 
 ---
 
@@ -891,7 +891,7 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 
 | # | 测什么 | 做法 | 预期 |
 |---|---|---|---|
-| B1 | 8 张表自动建 | 起 `mysql:8.0`；`.env` 设 `MEMORY_DB_BACKEND=mysql`、`MEMORY_STORE_URL_MYSQL=mysql+pymysql://root:pw@127.0.0.1:3307/agentic?charset=utf8mb4`；启动 | 日志 `[db] 后端 MySQL: …`（掩码）；库里有 `chat_messages`、`chat_sessions`、6 张 `t_*` |
+| B1 | 7 张表自动建 | 起 `mysql:8.0`；`.env` 设 `MEMORY_DB_BACKEND=mysql`、`MEMORY_STORE_URL_MYSQL=mysql+pymysql://root:pw@127.0.0.1:3307/agentic?charset=utf8mb4`；启动 | 日志 `[db] 后端 MySQL: …`（掩码）；库里有 `chat_messages`、`chat_sessions`、5 张 `t_*`（`t_topology_probe` 已于 2026-12-15 删除，探活样本改进程内存） |
 | B2 | 列类型 | `SHOW CREATE TABLE chat_sessions;` | `title varchar(64) NOT NULL DEFAULT ''`；`created_at`/`updated_at` 是 **double**（`float` 会把 1.7e9 的秒级时间戳压成小时精度） |
 | B3 | 老库补列（MySQL） | 手建一张无 `title` 的 `chat_sessions` 再启动 | `ALTER TABLE` 成功、日志打"已补列"、老数据保留 |
 | B4 | 中文不丢 | 写一条中文消息 + 中文标题，再读回 | 不乱码（依赖 `charset=utf8mb4`） |

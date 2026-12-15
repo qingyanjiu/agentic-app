@@ -1,12 +1,11 @@
-"""逐跳探活：客户端上报 + 大屏合并读取。
+"""逐跳探活：五跳快照的读取与 sidecar 采样上报。
 
 大屏只画 5 跳：客户端 / sidecar / Agent / MCP / 业务平台。
 
-- 客户端只有前端能测：tf_park_ue 每 10 秒打一次 `/admin/api/ping`
-  （带 `cache: no-store`），用 `PerformanceResourceTiming` 和 `Server-Timing`
-  取分段耗时，再 POST 到 `/admin/api/client-probe`。页面没人打开就没有样本，
-  此时回退到服务端对前端站点的主动探测（`TOPOLOGY_FRONTEND_URL`）；
-- sidecar、Agent、MCP 由 `utils/topology_probe.py` 后台探测；
+- 客户端（前端站点）：只有服务端探 —— 浏览器心跳上报已于 2026-12-11 下线，
+  探活不该依赖被监控对象的用户行为。服务端 GET `TOPOLOGY_FRONTEND_URL`，
+  4xx 算可达、5xx 与连接失败算失败；
+- sidecar、Agent、MCP 由 `utils/topology_probe.py` 后台探测（`source='server'`）；
 - 业务平台有两路数据，优先真实流量：
   1. mcp-sidecar 每次调用平台都记耗时，每 10 秒打包 POST 到
      `/admin/api/platform-probe`，大屏取近 5 分钟 P50；
@@ -14,16 +13,21 @@
      认证接口（空凭据，4xx 即算可达），同样走 platform-probe 上报；
   3. 两路都没有时才回退到 agent 侧的合成探针 `TOPOLOGY_PLATFORM_URL`。
 
-四个端点：
+三个端点：
 
     GET  /admin/api/ping              客户端探针目标，204 + Server-Timing
-    POST /admin/api/client-probe      客户端上报，写 t_topology_probe
     POST /admin/api/platform-probe    sidecar 真实平台调用样本批量上报
-    GET  /admin/api/system/topology   合并 5 跳，供大屏 10s 轮询
+    GET  /admin/api/system/topology   合并 5 跳，供大屏 10s 轮询（带 instance）
+
+样本存进程内存环形缓冲（`memory/topology_store.py`，**不落库**）：只看秒级窗口，
+写与读都在本进程；多实例时看到的是「收到请求那台」的视角，响应里的 `instance`
+（`INSTANCE_ID` 或 hostname）标出是谁。多实例部署时只开一台的
+`TOPOLOGY_PROBE_ENABLED`，并把 `/admin/api/system/topology`、
+`/admin/api/platform-probe` 固定路由到那台。
 
 鉴权：
 
-- `ping` / `client-probe` / `platform-probe` 只校验服务令牌 `X-Admin-Token`
+- `ping` / `platform-probe` 只校验服务令牌 `X-Admin-Token`
   （由 tf_park_ue 的 nginx 在服务端注入，浏览器不持有；sidecar 在容器网络内
   直接带该头上报）；
 - `system/topology` 与大屏其它接口一致：服务令牌 + 大屏口令。
@@ -35,6 +39,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import socket
 import statistics
 import time
 from typing import Any
@@ -58,6 +64,15 @@ STATUS_WARN_MS = 400
 PLATFORM_WINDOW_MINUTES = 5
 PLATFORM_SAMPLE_LIMIT = 1000
 PLATFORM_BATCH_LIMIT = 500
+
+
+def instance_id() -> str:
+    """本实例的名字：`INSTANCE_ID` 优先，否则 hostname（容器里是容器 id）。
+
+    集群下 `/admin/api/system/topology` 看到的是「收到请求那台」的视角，
+    响应里带上它，免得被当成全局状态。
+    """
+    return (os.getenv("INSTANCE_ID") or "").strip() or socket.gethostname()
 
 
 class PlatformProbeSample(BaseModel):
@@ -284,6 +299,7 @@ async def system_topology() -> dict[str, Any]:
 
     data = {
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "instance": instance_id(),
         "interval_s": interval,
         "thresholds": {"ok": STATUS_OK_MS, "warn": STATUS_WARN_MS},
         "hops": hops,

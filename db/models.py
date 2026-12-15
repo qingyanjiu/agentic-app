@@ -174,25 +174,6 @@ class ConnSample(Base):
     ts = Column(String(19), nullable=False, default=now_str)
 
 
-class TopologyProbe(Base):
-    """逐跳探活的采样点：一行一个采样。
-
-    `ok` 存 0/1 而不是 BOOLEAN：SQLite 没有布尔类型，MySQL 的 TINYINT(1)
-    与 0/1 等价，存整数两边读法一致。
-    """
-
-    __tablename__ = "t_topology_probe"
-    __table_args__ = (Index("idx_topology_hop_ts", "hop", "ts"),)
-
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    hop = Column(String(16), nullable=False)     # client / sidecar / agent / mcp / platform
-    ok = Column(Integer, nullable=False, default=0)
-    latency_ms = Column(Integer)                 # NULL = 未采到或失败
-    source = Column(String(16), nullable=False, default="server")  # server / client / sidecar
-    detail = Column(Text)                        # JSON
-    ts = Column(String(19), nullable=False, default=now_str)
-
-
 # ============================================================
 # 运行时配置
 # ============================================================
