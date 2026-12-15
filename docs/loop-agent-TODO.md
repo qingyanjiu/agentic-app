@@ -872,10 +872,10 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 | A1 | 新代码启动 + 自动建 `chat_sessions`（含 `title`） | dev 容器里 `cd /root/agentic-app && python app.py` | 启动无异常；`sqlite3 chat_history.db "PRAGMA table_info(chat_sessions);"` 里出现 `title` |
 | A2 | 老库自动补列 | 拿现有 `chat_history.db`（`chat_sessions` 是老表或不存在）启动一次 | 日志 `[db] chat_sessions 已补列 title（老库升级）`，或直接建表；老消息不丢 |
 | A3 | 一轮对话落库 | `python3 scripts/ws_loop_smoke.py --port 8001 --user t1 -q "园区有多少人"` | `select count(*) from chat_messages where user_id='t1'` ≥ 2 |
-| A4 | **历史满 24 条后仍落库**（`2b3daa1` 修的 bug） | 同一 user/session 连问 13 轮（每轮 2 条 = 26 条 > 24） | 第 13 轮之后条数**继续增长** |
+| A4 | **历史满 24 条后仍落库**（`2b3daa1` 修的 bug） | `QS=$(for i in $(seq 15); do printf -- '-q 园区有多少人 '; done)`<br>`python3 scripts/ws_loop_smoke.py --port 8001 --user t4 --session s_a4 $QS`（同一 session 连问 15 轮 = 30 条 > 24） | 第 13 轮之后条数**继续增长**（`select count(*) from chat_messages where session_id='s_a4'` = 30） |
 | A5 | 失败轮不落库（`1eba878`） | 停模型 / 断网后问一句 | 该轮库里 0 条；`chat_sessions` 里也不出现这轮标题 |
 | A6 | 标题生成 | 新会话先问 `帮我查一下 5 楼有哪些监控设备` | `select title from chat_sessions` = `5 楼有哪些监控设备`，再问一轮不变 |
-| A7 | 追问态跨重启 | 问缺参数的问题（如 `张三在哪`）→ 重启服务 → 答 `第三个` | 仍能接上；`select pending from chat_sessions` 有 JSON |
+| A7 | 追问态跨重启 | ① `python3 scripts/ws_loop_smoke.py --port 8001 --user t7 --session s_a7 -q "查一下这台设备的详情"`（实测命中 L1 `device_query__detail`，`missing=['device_keyword']`）→ 应收到 ask 追问；② 查库 `select pending from chat_sessions where session_id='s_a7'`；③ **重启服务**；④ `python3 scripts/ws_loop_smoke.py --port 8001 --user t7 --session s_a7 -q "CY-HIK-JK-001"` | ① 是追问不是回答；② 有 JSON；④ 接上（走 `pending_merge`），不是重新问一遍 |
 | A8 | 只读历史接口鉴权 | `curl -i http://127.0.0.1:8001/chat/sessions/t1/<sid>/messages` | 不带 token **401**；带 `-H "X-Screen-Token: <SCREEN_TOKEN>"` → 200 |
 | A9 | `CHAT_READ_API=1` 生效 | 同 A8 | 返回 200/401 而不是 **404**（404 = 路由没挂上） |
 | A10 | `.env` 里缩进行真被读到 | 启动日志里找 `AGENT_MODE` 那行 | 不是 `AGENT_MODE=auto … percent=0%` |

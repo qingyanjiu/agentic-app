@@ -112,10 +112,12 @@ async def main() -> int:
     parser.add_argument("--user", default="smoke")
     parser.add_argument("-q", "--query", action="append", default=[])
     parser.add_argument("--timeout", type=float, default=90.0)
+    # 指定 session 复用同一个会话（不传就随机 8 位）——连问多轮、重启后接追问都要用到
+    parser.add_argument("--session", default="")
     args = parser.parse_args()
 
     cases = [(args.query and "custom", q) for q in args.query] if args.query else CASES
-    session = uuid.uuid4().hex[:8]
+    session = args.session or uuid.uuid4().hex[:8]
     url = f"ws://{args.host}:{args.port}/chat/{args.user}/{session}"
     print(f"连接 {url}\n")
 
