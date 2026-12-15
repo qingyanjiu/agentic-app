@@ -118,8 +118,9 @@ app.include_router(admin_api_router)
 # ============================================================
 # 会话历史只读接口（默认不挂载）
 #
-# 它没有任何鉴权（user_id 直接来自 URL），所以只有显式 CHAT_READ_API=1 才注册路由，
-# 仅供本地联调 / 内网回填历史；将来接上 sidecar 的 token 校验再正式对外。
+# 它复用运营后台那两层鉴权（admin_api/auth.py 的 require_screen_access：
+# X-Admin-Token 服务令牌 + X-Screen-Token 页面口令），默认仍然不挂载 ——
+# 只有显式 CHAT_READ_API=1 才注册路由；生产经 sidecar 的 /chat/sessions/** 代理访问。
 # 实现见 chat_api.py。
 # ============================================================
 if (os.getenv("CHAT_READ_API") or "").strip().lower() not in ("", "0", "false", "off", "no"):
