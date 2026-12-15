@@ -867,6 +867,11 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 
 ### 13.1 A 组：把 agent 跑起来（端到端）
 
+> **可一条命令跑**：`python3 scripts/it_history.py all` 跑 A1 + A3/A4/A6/A7a/A8/A9
+> （自动收发 WS、查 `chat_history.db`、调鉴权接口，最后打 PASS/FAIL 汇总）；
+> 然后**重启服务**再 `python3 scripts/it_history.py resume` 跑 A7b。
+> A2 / A5 / A10 要改 `.env` 或看启动日志，仍需手工。
+
 | # | 测什么 | 命令 / 做法 | 预期 |
 |---|---|---|---|
 | A1 | 新代码启动 + 自动建 `chat_sessions`（含 `title`） | dev 容器里 `cd /root/agentic-app && python app.py` | 启动无异常；`sqlite3 chat_history.db "PRAGMA table_info(chat_sessions);"` 里出现 `title` |

@@ -78,3 +78,7 @@ venv/
 .m4a
 .wav
 static/
+
+
+# 集成自检脚本的状态文件（scripts/it_history.py 写 A7 的 session）
+.it_history_state.json
