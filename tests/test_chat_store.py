@@ -291,3 +291,73 @@ def test_restore_history_uses_configured_limit(tmp_path, monkeypatch):
     session = Session(user_id="u1", session_id="s1")
     assert ws_bridge.restore_history(session) == 4
     assert [m["content"] for m in session.history] == ["h6", "h7", "h8", "h9"]
+
+
+# ============================================================
+# created_at：user = 本轮开始，assistant = 写盘时刻
+# ============================================================
+def test_user_and_assistant_have_different_created_at(tmp_path, monkeypatch):
+    """以前整批共用一个 time.time()，两条时间一模一样；现在 user 取本轮开始、answer 取写盘时刻。"""
+    store = _store(tmp_path, monkeypatch)
+    started = time.time() - 3.0
+    store.append_messages(
+        "u1",
+        "s1",
+        [
+            {"role": "user", "content": "园区有多少人"},
+            {"role": "assistant", "content": "753 人"},
+        ],
+        started_at=started,
+    )
+
+    con = sqlite3.connect(store.path)
+    try:
+        rows = con.execute(
+            "select role, created_at from chat_messages where session_id='s1' order by id"
+        ).fetchall()
+    finally:
+        con.close()
+    assert [r[0] for r in rows] == ["user", "assistant"]
+    assert rows[0][1] == started
+    assert rows[1][1] > rows[0][1]
+
+
+def test_created_at_falls_back_to_now_without_started_at(tmp_path, monkeypatch):
+    """老调用方不传 started_at 时两条仍能落库（时间退化成同一个 now）。"""
+    store = _store(tmp_path, monkeypatch)
+    store.append_messages("u1", "s1", [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+    ])
+    con = sqlite3.connect(store.path)
+    try:
+        rows = con.execute(
+            "select created_at from chat_messages where session_id='s1' order by id"
+        ).fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 2 and rows[0][0] == rows[1][0]
+
+
+def test_persist_messages_forwards_started_at(tmp_path, monkeypatch):
+    """ws_bridge.persist_messages 要把 started_at 透传给 store。"""
+    store = _store(tmp_path, monkeypatch)
+    session = Session(user_id="u1", session_id="s1")
+    started = time.time() - 2.0
+    n = ws_bridge.persist_messages(
+        session,
+        [
+            {"role": "user", "content": "q"},
+            {"role": "assistant", "content": "a"},
+        ],
+        started_at=started,
+    )
+    assert n == 2
+    con = sqlite3.connect(store.path)
+    try:
+        rows = con.execute(
+            "select role, created_at from chat_messages where session_id='s1' order by id"
+        ).fetchall()
+    finally:
+        con.close()
+    assert rows[0][1] == started and rows[1][1] > started

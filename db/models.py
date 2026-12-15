@@ -37,6 +37,8 @@ class ChatMessage(Base):
     """喂给模型的对话历史，一行一条消息。
 
     `created_at` 是 unix 秒（REAL/DOUBLE）：保留原语义，便于按天清理。
+    同一轮的两条不一样：`user` 行 = 本轮开始时刻（提问），`assistant` 行 = 落库时刻
+    （早先整批共用一个 `time.time()`，导致提问和回答时间戳完全相同）。
     注意 MySQL 的 `FLOAT` 只有 24 位尾数，装不下 1.7e9 的秒级时间戳，
     会退化成小时精度——所以显式 `Float(precision=53)` 让它生成 DOUBLE。
     """

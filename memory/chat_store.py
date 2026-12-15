@@ -290,16 +290,32 @@ class ChatStore:
             return 0
         return int(total or 0)
 
-    def append_messages(self, user_id: str, session_id: str, messages: list[dict]) -> int:
-        """批量追加消息，返回写入条数。content 为空的消息跳过。"""
+    def append_messages(
+        self,
+        user_id: str,
+        session_id: str,
+        messages: list[dict],
+        *,
+        started_at: Optional[float] = None,
+    ) -> int:
+        """批量追加消息，返回写入条数。content 为空的消息跳过。
+
+        `created_at` 的语义：
+        - `user` 行 = 本轮开始时间（`started_at`，不给就用现在）
+        - `assistant` 行 = 写盘时刻（本轮回答完成时间）
+
+        以前整批共用一个 `time.time()`，同一轮 user / assistant 两条时间一模一样，
+        看不出问答先后。排序本来就靠 `id`，这里只是把时间戳修成语义正确。
+        """
         now = time.time()
+        user_ts = started_at if started_at else now
         rows = [
             ChatMessage(
                 user_id=user_id,
                 session_id=session_id,
                 role=str(m.get("role") or ""),
                 content=str(m.get("content") or ""),
-                created_at=now,
+                created_at=user_ts if str(m.get("role") or "") == "user" else now,
             )
             for m in messages
             if (m.get("content") or "").strip() and m.get("role")
@@ -449,7 +465,14 @@ class NullChatStore(ChatStore):
     def count_messages(self, user_id: str, session_id: str) -> int:
         return 0
 
-    def append_messages(self, user_id: str, session_id: str, messages: list[dict]) -> int:
+    def append_messages(
+        self,
+        user_id: str,
+        session_id: str,
+        messages: list[dict],
+        *,
+        started_at: Optional[float] = None,
+    ) -> int:
         return 0
 
     def delete_session(self, user_id: str, session_id: str) -> int:

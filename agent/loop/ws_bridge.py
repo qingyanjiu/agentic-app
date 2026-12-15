@@ -148,13 +148,19 @@ def restore_history(session: Session) -> int:
     return len(history)
 
 
-def persist_messages(session: Session, messages: list[dict]) -> int:
-    """把本轮新增的消息写盘，返回写入条数。失败只记日志。"""
+def persist_messages(
+    session: Session, messages: list[dict], started_at: float | None = None
+) -> int:
+    """把本轮新增的消息写盘，返回写入条数。失败只记日志。
+
+    `started_at` 是这一轮的开始时刻，只用于给 `user` 行的 `created_at`；
+    `assistant` 行的 `created_at` 取写盘时刻，这样一对问答的时间能区分开。
+    """
     if not messages:
         return 0
     try:
         return get_store().append_messages(
-            session.user_id, session.session_id, messages
+            session.user_id, session.session_id, messages, started_at=started_at
         )
     except Exception as exc:
         logger.warning(f"[loop] 历史写盘失败（本轮只留内存）: {exc}")
@@ -328,6 +334,7 @@ async def handle_chat(
         elif kind == "error":
             logger.warning(f"[loop] loop 内部错误：{data.get('message')}")
 
+    turn_started = time.time()  # 本轮开始时刻 → user 行的 created_at
     try:
         result: PipelineResult = await pipeline.handle(
             query, session, cancel=cancel, on_delta=on_delta, on_event=on_event
@@ -355,7 +362,7 @@ async def handle_chat(
         new_messages = []
     if result.stop_reason != "handoff" and new_messages:
         try:
-            await asyncio.to_thread(persist_messages, session, new_messages)
+            await asyncio.to_thread(persist_messages, session, new_messages, turn_started)
         except Exception as exc:  # persist_messages 内部已兜底，这里再保险一层
             logger.warning(f"[loop] 历史写盘异常（忽略）: {exc}")
 
