@@ -189,16 +189,16 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "LLM_THINKING", "思考模式", "模型", "enum",
-        desc="DeepSeek 的思考开关；关闭时「思考强度」不生效",
-        default="disabled", options=("enabled", "disabled"),
-        note="启用后才能设置「思考强度」",
+        desc="DeepSeek 的 thinking 字段（走 extra_body）；off = 不传该字段",
+        default="disabled", options=("enabled", "disabled", "off"),
+        note="换非 DeepSeek 的 OpenAI 兼容服务商时，把它和「思考强度」都设成 off",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
         "LLM_REASONING_EFFORT", "思考强度", "模型", "enum",
-        desc="思考链的投入程度，仅在「思考模式」启用时生效",
-        default="low", options=("low", "high", "max"),
-        note="medium 会被服务端映射成 high",
+        desc="思考链的投入程度（reasoning_effort），仅在「思考模式」启用时生效",
+        default="low", options=("low", "high", "max", "off"),
+        note="medium 会被服务端映射成 high；off = 不传该字段",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(

@@ -24,8 +24,25 @@
 | `LLM_BASE_URL` | 接口地址 | openai: `https://api.deepseek.com/v1`<br>ollama: `http://localhost:11434` |
 | `LLM_MODEL` | 模型名 | openai: `deepseek-flash`<br>ollama: `qwen3:8b` |
 | `LLM_API_KEY` | 密钥 | 缺省回退 `OPENAI_API_KEY`；ollama 可留空 |
-| `LLM_REASONING_EFFORT` | `low` / `high` / `max` | `low` |
-| `LLM_THINKING` | `enabled` / `disabled` | `disabled` |
+| `LLM_REASONING_EFFORT` | `low` / `high` / `max` / `off`（off = 不传该字段） | `low` |
+| `LLM_THINKING` | `enabled` / `disabled` / `off`（off = 不传 `extra_body.thinking`） | `disabled` |
+
+## 换服务商：只改配置，不改代码
+
+只支持 **OpenAI 兼容**接口（`{base}/chat/completions`）：DeepSeek、硅基流动、vLLM、
+LM Studio、通义/豆包的 OpenAI 兼容模式等都可以。切换时改四项（`.env` 或配置中心「模型」）：
+
+- `LLM_TYPE=openai` —— 兼容服务商一律用 `openai`（这个值只认 `openai` / `ollama`，别填服务商名）
+- `LLM_BASE_URL=https://<host>/v1`
+- `LLM_MODEL=<对方模型名>`
+- `LLM_API_KEY=<对方 key>`
+
+**如果对方不认 `reasoning_effort` / `thinking` 这两个 DeepSeek 扩展字段**（表现是 400 /
+unknown field），把 `LLM_REASONING_EFFORT=off` 和 `LLM_THINKING=off` 设上即可 ——
+off 的语义是"这两个字段**根本不要传**"，不是传一个 off 值。
+
+只有要接**非 OpenAI 协议**的接口（比如 Anthropic 原生 messages API）才需要动代码：
+在 `ChatClient` 里加一个 `LLM_TYPE` 分支 + `_TYPE_DEFAULTS` 一项。
 
 ## 两条容易踩的规则
 

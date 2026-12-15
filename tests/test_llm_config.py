@@ -145,3 +145,26 @@ def test_llm_type_invalid_raises(monkeypatch):
     monkeypatch.setenv("LLM_TYPE", "vllm")
     with pytest.raises(ValueError):
         build_model_config()
+
+
+def test_third_party_openai_compatible_vendor_only_needs_config(monkeypatch):
+    """换 OpenAI 兼容服务商只需改配置：base_url / model / key + 把两个 DeepSeek 扩展关掉。"""
+    monkeypatch.setenv("LLM_TYPE", "openai")
+    monkeypatch.setenv("LLM_BASE_URL", "https://api.siliconflow.cn/v1")
+    monkeypatch.setenv("LLM_MODEL", "Qwen/Qwen2.5-72B-Instruct")
+    monkeypatch.setenv("LLM_API_KEY", "sk-test")
+    monkeypatch.setenv("LLM_THINKING", "off")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "off")
+
+    config = build_model_config()
+    assert config["type"] == "openai"
+    assert config["model_url"] == "https://api.siliconflow.cn/v1"
+    assert config["model_name"] == "Qwen/Qwen2.5-72B-Instruct"
+    assert config["api_key"] == "sk-test"
+
+    from models.llm import ChatClient
+
+    client = ChatClient(config)
+    # off = 不传该字段：换别家时不会因为多带了 reasoning_effort / thinking 被 400
+    assert client.reasoning_effort == ""
+    assert client.extra_body is None

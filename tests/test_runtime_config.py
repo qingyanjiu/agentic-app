@@ -476,13 +476,13 @@ def test_clear_logs_previous_value(cfg, caplog):
 # 选项与默认值
 # ============================================================
 
-def test_thinking_has_only_two_options():
-    """思考模式只有开 / 关，不该再让用户选"空"。"""
-    assert rc._SPEC_BY_NAME["LLM_THINKING"].options == ("enabled", "disabled")
+def test_thinking_has_off_option_for_other_vendors():
+    """enabled/disabled 是 DeepSeek 的 thinking 字段；off = 不传该字段（换服务商用）。"""
+    assert rc._SPEC_BY_NAME["LLM_THINKING"].options == ("enabled", "disabled", "off")
 
 
-def test_reasoning_effort_has_no_empty_option():
-    assert rc._SPEC_BY_NAME["LLM_REASONING_EFFORT"].options == ("low", "high", "max")
+def test_reasoning_effort_has_off_option():
+    assert rc._SPEC_BY_NAME["LLM_REASONING_EFFORT"].options == ("low", "high", "max", "off")
 
 
 def test_numeric_items_all_have_default():
