@@ -41,6 +41,7 @@
 | T28 | ~~演示话术 4 条修复~~（`你好` / `月度报修趋势` / `切换天气` / `张三现在在哪`） | — | — | — | ❌ 不做：实测这 4 条都落 **L2**，由 loop 模型兜底（2026-12-14 验过，见第 9 节） |
 | T29 | **容器代理根因 / `no_proxy` 兜底**（现在靠关代理绕过；Docker 注入的 proxy 换个环境就复现） | P1 | 半小时 | 无 | 中 |
 | T30 | **历史里的失败记录清理**（本机 `chat_history.db` 两条 `模型调用失败…`；新代码只防新的） | P3 | 5 分钟 | 无 | 低 |
+| T31 | **统计/埋点表保留策略**（`t_conn_sample` 60 秒一行 ≈ 1440 行/天，`t_chat_event` / `t_intent_call` / `t_token_usage` 也**都不清理**，只有 `chat_messages`/`chat_sessions` 按 `CHAT_RETENTION_DAYS` 清；探活样本 2026-12-15 已改进程内存、不再入表）。用户 2026-12-15 决定**暂时先不搞** | P3 | 半小时（`cleanup(days=30)` 挂启动或每日一次） | 无 | 低（表小：`t_conn_sample` 一年约 52 万行） |
 
 **顺序建议**：T1 → 等业务语料（T2）→ T3 → T4 → 用 T1 数据决定是否做 T5。
 
@@ -306,6 +307,7 @@ for words, bad_domain in VETO:
 | T14 | 上下文压缩优化 | spill 死提示 + 不清理 + Composer 无预算三个 bug，外加 token 计量 / 结构感知截断等方案；**压缩就地改写最早的消息会打断 prompt cache**（见 6.4 ④）；**等全量切 loop 再做** |
 | T15 | 全局 history 与会话记忆 | 三套记忆互不相通，`session_state` 和 `ws_bridge._sessions` 都是进程内存；抽 `SessionStore` + 落 Redis（与 T6 合并），见 6.5 |
 | T16 | 会话池容量与回收 | `session_state.states` 只在访问时清自己，过期后不访问就**永不释放**；两处都无容量上限，`_sessions` 每次 get 全量扫，见 6.6。启动日志已有 `[session] states=N loop_sessions=N`（60s 一次），可先用它判断是否真增长 |
+| T31 | 埋点表保留/清理 | `t_conn_sample`（`utils/connection_manager.py` 后台任务 60 秒一行）、`t_chat_event`、`t_intent_call`、`t_token_usage` 都只增不删，没有任何 prune；`memory/connection_store.py` 也**没有** `cleanup()`。参考做法：给每张表加 `cleanup(days=30)`，在 `app.py` 启动时或每日跑一次（`t_topology_probe` 已删，不涉及）。**2026-12-15 用户决定暂缓** |
 
 
 ### 6.1 T11 细节：MCP 参数白名单校验
