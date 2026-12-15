@@ -34,7 +34,7 @@
 | T21 | **会话列表 + 会话标题**（按 `user_id` 列会话、给每个会话起名字，见第 11 节） | P2 | 剩会话列表接口 | ✅ 会话标题已做（`first_message` 档：`chat_sessions.title` + `chat_store.derive_title`，2026-12-14）；✅ `chat_sessions` 表已建；✅ 读消息接口（`chat_api.py`，已接 admin 鉴权 + sidecar 代理）；**缺**：`GET /chat/sessions?user_id=` 列表接口 | 中 |
 | T22 | **追问态落盘（pending）**（刷新/重启后「第三个」还能对上候选，见第 12 节） | — | — | — | ✅ 已完成（`chat_sessions.pending`，2026-12-14，实施偏差见 12.5） |
 | T23 | **会话列表接口**（`GET /chat/sessions?user_id=&limit=`，草案见 11.4；`title` 已落库，只缺接口） | P2 | 半天 | T21 的 title ✅ | 低 |
-| T24 | **本轮改动回归验证**（起服务 / MySQL / Maven 三组，清单与命令见第 13 节） | **P0** | 1 天 | 有 Maven 的环境 | 中 |
+| T24 | **本轮改动回归验证**（清单见第 13 节）。✅ 已做（2026-12-15）：B 组 MySQL 5 项（mysql 8.0.46 容器）、C1 Java 编译、C2 白名单单测 7/7。**剩**：A 组（要起 agent）与 C3–C7（要起 sidecar + nginx） | **P0** | 剩半天 | 起服务 | 中 |
 | T25 | **pending TTL 与 8KB 上限**（T22 收尾：现在恢复窗口等于行存活期 30 天，原方案 900s） | P3 | 半小时 | 无 | 低 |
 | T26 | **场景追问态 / 场景指令要不要入库**（`IntentState` 不落库；`handoff` 轮次不写 `chat_messages`） | P3 | 待定 | 业务确认口径 | 中 |
 | T27 | **意图模型路径三级回退**（`45c0e4e` 被回退；宿主机直跑会 `Application startup failed`） | P1 | 1 小时 | 无 | 低 |
@@ -880,7 +880,7 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 | A9 | `CHAT_READ_API=1` 生效 | 同 A8 | 返回 200/401 而不是 **404**（404 = 路由没挂上） |
 | A10 | `.env` 里缩进行真被读到 | 启动日志里找 `AGENT_MODE` 那行 | 不是 `AGENT_MODE=auto … percent=0%` |
 
-### 13.2 B 组：MySQL（本轮新增的表/列没在真库跑过）
+### 13.2 B 组：MySQL —— ✅ 已于 2026-12-15 跑过（mysql:8.0.46 / 3307 容器）
 
 | # | 测什么 | 做法 | 预期 |
 |---|---|---|---|
@@ -890,22 +890,26 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 | B4 | 中文不丢 | 写一条中文消息 + 中文标题，再读回 | 不乱码（依赖 `charset=utf8mb4`） |
 | B5 | 三条链路对齐 | 在 MySQL 后端重跑 A3 / A6 / A7 | 结果与 SQLite 一致 |
 
-### 13.3 C 组：sidecar / Java（本机没 `mvn`，改动一行都没编译过）
+### 13.3 C 组：sidecar / Java —— ✅ C1/C2 已于 2026-12-15 跑过（C3–C7 仍待起服务）
 
 | # | 测什么 | 命令 | 预期 |
 |---|---|---|---|
-| C1 | 编译 | `cd mcp-sidecar && mvn -q compile` | 无错误，重点看 `ChatHistoryProxyController.java` |
-| C2 | 端口白名单单测 | `mvn -q -Dtest=EndpointPortGuardFilterTest test` | 全绿，含新增的 `publicPort_allowsAdminApiAndChatHistory` |
+| C1 | 编译 —— ✅ 通过 | `~/.m2` 里的 maven 3.9.9（wrapper 缓存）`-o -q -DskipTests compile` | 无错误 |
+| C2 | 端口白名单单测 —— ✅ 7/7 通过 | `mvn -o -Dtest=EndpointPortGuardFilterTest test` | 全绿，含新增的 `publicPort_allowsAdminApiAndChatHistory` |
 | C3 | 代理转发 | `curl -i -H "X-Screen-Token: <SCREEN_TOKEN>" http://127.0.0.1:2222/chat/sessions/t1/<sid>/messages` | 200 + JSON；不带 token → 401 |
 | C4 | 非 GET 被拒 | `curl -X POST …/chat/sessions/t1/<sid>/messages` | 405 |
 | C5 | 路径穿越被拒 | `curl --path-as-is 'http://127.0.0.1:2222/chat/sessions/../admin/api/overview'` | 404 |
 | C6 | 服务令牌覆盖 | 请求自带 `X-Admin-Token: fake` | 不被信任（sidecar 用自己配的值覆盖） |
 | C7 | nginx 一路 | 生产形态：nginx `location ^~ /chat/sessions/` 生效后从外部访问 | 200/401；8001 仍不可外部直连 |
 
+**已知旧账（不是本轮引入）**：sidecar 全量 `mvn -o test` 是 80 个里 8 failures + 2 errors，
+全在 `MockDataCoverageTest` / `MockDataAspectWiringTest` / `MockDataAspectTest`（`@MockData` 实际 0）。
+已在**不含本轮改动**的提交 `51f9cae` 上复现同样结果 —— 与 `/chat/sessions` 代理无关，别当成本轮回归。
+
 ### 13.4 建议顺序
 
 1. **A1 → A3 → A4**（起服务、建表、落库、满 24 条仍落库）—— 一次排掉本轮最大的两个 bug 风险
 2. **A6 + A8**（标题、鉴权）
-3. **C1 + C2**（有 Maven 的机器先编过，再谈 C3–C7）
-4. **B1 + B2**（MySQL 建表与列类型）
+3. ~~C1 + C2~~（已做，见上）→ 直接进 C3–C7（要先重建镜像/起 sidecar）
+4. ~~B1 + B2~~（已做，见 13.2）→ 直接进 B3–B5
 5. 其余（A2/A5/A7/A9/A10、B3–B5、C3–C7）按需
