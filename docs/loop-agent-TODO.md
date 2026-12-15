@@ -868,8 +868,10 @@ ALTER TABLE chat_sessions ADD COLUMN pending_at   REAL NOT NULL DEFAULT 0;
 ### 13.1 A 组：把 agent 跑起来（端到端）
 
 > **可一条命令跑**：`python3 scripts/it_history.py all` 跑 A1 + A3/A4/A6/A7a/A8/A9
-> （自动收发 WS、查 `chat_history.db`、调鉴权接口，最后打 PASS/FAIL 汇总）；
+> （自动收发 WS、按 `MEMORY_DB_BACKEND` 查库、调鉴权接口，最后打 PASS/FAIL 汇总）；
 > 然后**重启服务**再 `python3 scripts/it_history.py resume` 跑 A7b。
+> 查库走 `db.database` 的 engine —— `.env` 是 `MEMORY_DB_BACKEND=mysql` 就查 MySQL（`--db` 只在
+> sqlite 后端生效），脚本会先打一行 `后端: mysql / sqlite` 让你确认。
 > A2 / A5 / A10 要改 `.env` 或看启动日志，仍需手工。
 
 | # | 测什么 | 命令 / 做法 | 预期 |

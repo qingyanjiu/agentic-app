@@ -22,7 +22,6 @@ import asyncio
 import json
 import os
 import re
-import sqlite3
 import sys
 import urllib.error
 import urllib.request
@@ -32,6 +31,11 @@ import websockets
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE_FILE = ROOT / ".it_history_state.json"
+
+sys.path.insert(0, str(ROOT))  # 让 `from db import database` 可导入
+
+from db import database  # noqa: E402
+from sqlalchemy import inspect, text  # noqa: E402
 
 # A7 用的问法：实测命中 L1 device_query__detail 且 missing=[device_keyword] → 追问
 ASK_QUERY = "查一下这台设备的详情"
@@ -60,24 +64,29 @@ def skip(tid: str, name: str, detail: str = "") -> None:
 # --------------------------------------------------------------------------
 # DB
 # --------------------------------------------------------------------------
-def _db(db_path: Path):
-    return sqlite3.connect(str(db_path))
+def _chat_path(db_path: Path) -> str:
+    """SQLite 下的库文件路径；MySQL 后端忽略它（只当 engine 缓存键）。"""
+    return str(db_path)
 
 
-def _q(db_path: Path, sql: str, args: tuple = ()):
-    con = _db(db_path)
-    try:
-        return con.execute(sql, args).fetchall()
-    finally:
-        con.close()
+def _engine(db_path: Path):
+    """按 `MEMORY_DB_BACKEND` 取引擎 —— 脚本所有查询都走这里，不直接碰 sqlite3。"""
+    return database.get_engine(database.KIND_CHAT, _chat_path(db_path))
+
+
+def _q(db_path: Path, sql: str, params: dict | None = None) -> list[tuple]:
+    """执行一条 SQL（SQLAlchemy text，`:name` 占位符），后端由配置决定。"""
+    with database.session_scope(database.KIND_CHAT, _chat_path(db_path)) as sess:
+        rows = sess.execute(text(sql), params or {}).fetchall()
+    return [tuple(r) for r in rows]
 
 
 def _tables(db_path: Path) -> list[str]:
-    return [r[0] for r in _q(db_path, "select name from sqlite_master where type='table'")]
+    return list(inspect(_engine(db_path)).get_table_names())
 
 
 def _columns(db_path: Path, table: str) -> list[str]:
-    return [r[1] for r in _q(db_path, f"pragma table_info({table})")]
+    return [c["name"] for c in inspect(_engine(db_path)).get_columns(table)]
 
 
 # --------------------------------------------------------------------------
@@ -150,18 +159,23 @@ def _screen_token() -> str:
 # 阶段
 # --------------------------------------------------------------------------
 def stage_db(db: Path) -> None:
-    if not db.exists():
+    backend = database.backend()
+    if backend == "sqlite" and not db.exists():
         fail("A1", "chat_sessions 表（含 title）", f"{db.name} 不存在 —— 先起服务，它会自动建库")
         return
-    tables = _tables(db)
+    try:
+        tables = _tables(db)
+    except Exception as exc:  # MySQL URL 没配 / 连不上
+        fail("A1", "chat_sessions 表（含 title）", f"后端={backend} 连不上: {type(exc).__name__}: {exc}")
+        return
     if "chat_sessions" not in tables:
-        fail("A1", "chat_sessions 表（含 title）", f"表不存在，现有: {tables}")
+        fail("A1", "chat_sessions 表（含 title）", f"后端={backend} 表不存在，现有: {tables}")
         return
     cols = _columns(db, "chat_sessions")
     if "title" in cols:
-        pass_("A1", "chat_sessions 表（含 title）", f"列: {cols}")
+        pass_("A1", "chat_sessions 表（含 title）", f"后端={backend} 列: {cols}")
     else:
-        fail("A1", "chat_sessions 表（含 title）", f"没有 title 列，现有: {cols}")
+        fail("A1", "chat_sessions 表（含 title）", f"后端={backend} 没有 title 列，现有: {cols}")
 
 
 async def stage_chat(db: Path, host: str, port: int, user: str, timeout: float) -> None:
@@ -176,7 +190,7 @@ async def stage_chat(db: Path, host: str, port: int, user: str, timeout: float) 
     except Exception as exc:
         fail("A3", "一轮对话落库", f"WS 失败: {type(exc).__name__}: {exc}")
         return
-    n = _q(db, "select count(*) from chat_messages where session_id=?", (sid,))[0][0]
+    n = _q(db, "select count(*) from chat_messages where session_id = :sid", {"sid": sid})[0][0]
     if kind == "answer" and n >= 2:
         pass_("A3", "一轮对话落库", f"{n} 条")
     else:
@@ -194,7 +208,7 @@ async def stage_chat(db: Path, host: str, port: int, user: str, timeout: float) 
     except Exception as exc:
         fail("A4", "历史满 24 条后仍落库", f"WS 失败: {type(exc).__name__}: {exc}")
     else:
-        n4 = _q(db, "select count(*) from chat_messages where session_id=?", (sid4,))[0][0]
+        n4 = _q(db, "select count(*) from chat_messages where session_id = :sid", {"sid": sid4})[0][0]
         expected = rounds * 2
         if n4 >= expected - 2 and n4 >= 26:
             pass_("A4", "历史满 24 条后仍落库", f"{rounds} 轮 → {n4} 条（期望 {expected}）")
@@ -211,7 +225,7 @@ async def stage_chat(db: Path, host: str, port: int, user: str, timeout: float) 
     except Exception as exc:
         fail("A6", "标题生成", f"WS 失败: {type(exc).__name__}: {exc}")
     else:
-        rows = _q(db, "select title from chat_sessions where session_id=?", (sid6,))
+        rows = _q(db, "select title from chat_sessions where session_id = :sid", {"sid": sid6})
         title = rows[0][0] if rows else None
         if title == "5 楼有哪些监控设备":
             pass_("A6", "标题生成", f"title={title!r}（第二轮后未变）")
@@ -226,7 +240,7 @@ async def stage_chat(db: Path, host: str, port: int, user: str, timeout: float) 
     except Exception as exc:
         fail("A7a", "追问态写入 pending", f"WS 失败: {type(exc).__name__}: {exc}")
     else:
-        rows = _q(db, "select pending from chat_sessions where session_id=?", (sid7,))
+        rows = _q(db, "select pending from chat_sessions where session_id = :sid", {"sid": sid7})
         pending = rows[0][0] if rows else None
         if kind == "ask" and pending:
             STATE_FILE.write_text(
@@ -270,7 +284,7 @@ async def stage_resume(db: Path, host: str, port: int, timeout: float) -> None:
     except Exception as exc:
         fail("A7b", "重启后接上追问", f"WS 失败: {type(exc).__name__}: {exc}")
         return
-    rows = _q(db, "select pending from chat_sessions where session_id=?", (sid,))
+    rows = _q(db, "select pending from chat_sessions where session_id = :sid", {"sid": sid})
     pending = rows[0][0] if rows else "?"
     if kind == "answer":
         pass_("A7b", "重启后接上追问", f"answer={text[:60]!r} pending_after={pending!r}")
@@ -294,6 +308,21 @@ def summarize() -> int:
     return 1 if failed else 0
 
 
+def _load_env_defaults() -> None:
+    """把 .env 里的后端配置补进 os.environ（不覆盖已有环境变量）。"""
+    env = ROOT / ".env"
+    if not env.exists():
+        return
+    want = ("MEMORY_DB_BACKEND", "MEMORY_STORE_URL_MYSQL", "CHAT_DB_PATH")
+    for line in env.read_text(encoding="utf-8", errors="replace").splitlines():
+        m = re.match(r"^\s*([A-Z_]+)\s*=\s*(.*?)\s*$", line)
+        if not m or m.group(1) not in want:
+            continue
+        value = m.group(2).strip().strip("'\"")
+        if value:
+            os.environ.setdefault(m.group(1), value)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="A 组集成自检（历史落库/标题/追问态/鉴权）")
     ap.add_argument("stage", nargs="?", default="all",
@@ -301,13 +330,25 @@ def main() -> int:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8001)
     ap.add_argument("--user", default="it")
-    ap.add_argument("--db", default=str(ROOT / "chat_history.db"))
+    ap.add_argument("--db", default=str(ROOT / "chat_history.db"),
+                    help="SQLite 库文件（MySQL 后端下忽略）")
     ap.add_argument("--timeout", type=float, default=90.0)
     args = ap.parse_args()
     db = Path(args.db)
 
+    _load_env_defaults()
+    backend = database.backend()
+    if backend == "sqlite":
+        os.environ["CHAT_DB_PATH"] = str(db)
+        print(f"后端: sqlite  库: {db}")
+    else:
+        print(f"后端: {backend}（--db 忽略）")
+
     if args.stage in ("db", "all"):
         stage_db(db)
+        if args.stage == "all" and any(r[0] == "A1" and r[2] == "FAIL" for r in _results):
+            print("A1 失败 → 跳过 chat 阶段（先把库/连接弄好）")
+            return summarize()
     if args.stage in ("chat", "all"):
         asyncio.run(stage_chat(db, args.host, args.port, args.user, args.timeout))
     if args.stage == "resume":
