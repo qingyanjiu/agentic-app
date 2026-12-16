@@ -12,6 +12,7 @@
 """
 from agent.intent.classifier import (
     has_strong_scene_cue,
+    is_action_query,
     is_business_query,
     should_route_scene,
     should_route_scene_by_vector,
@@ -19,7 +20,7 @@ from agent.intent.classifier import (
 
 
 def _info(intent="other", score=0.0, scene_score=0.70, scene_matched=None,
-          business_query_score=None):
+          business_query_score=None, action_blocked=False):
     info = {
         "intent": intent,
         "score": score,
@@ -28,6 +29,8 @@ def _info(intent="other", score=0.0, scene_score=0.70, scene_matched=None,
     }
     if business_query_score is not None:
         info["business_query_score"] = business_query_score
+    if action_blocked:
+        info["action_blocked"] = True
     return info
 
 
@@ -304,6 +307,32 @@ def test_vector_fallback_requires_scene_vector():
     # 场景中心未加载（scene.url 未配置）→ scene_score=-1，不分流
     assert not should_route_scene_by_vector(_info("other", 0.0, -1.0))
     assert not should_route_scene_by_vector({})
+
+
+def test_alarm_disposal_phrases_are_action_queries():
+    # 2026-12-11：负样本「帮我把这条告警处理掉」必须被操作话术前置拦截，
+    # 不能因为词面有「告警」就落到安防/设备查询。
+    assert is_action_query("帮我把这条告警处理掉")
+    assert is_action_query("把这条告警标记为已处理")
+    # 查询口径不能误伤
+    assert not is_action_query("今天园区有哪些告警")
+    assert not is_action_query("告警处理情况")
+
+
+def test_action_blocked_query_does_not_fall_through_to_scene_vector():
+    # 场景向量分再高，也不能把已判 other 的操作话术送进场景图；
+    # 否则 scene_resolve 会把整句当设备线索，回「匹配到 N 台设备」。
+    for query in ("帮我把这条告警处理掉", "把这条告警标记为已处理"):
+        info = _info("other", 0.0, 0.95, business_query_score=0.10,
+                     action_blocked=True)
+        assert not should_route_scene(info, query)
+
+
+def test_action_blocked_explicit_scene_cue_still_routes():
+    # 真正的场景动作即使被操作词表命中，也仍应进场景（强动作词优先）
+    info = _info("other", 0.0, 0.0, business_query_score=0.0,
+                 action_blocked=True)
+    assert should_route_scene(info, "打开摄像头")
 
 
 def test_business_center_blocks_ambiguous_other_query():
