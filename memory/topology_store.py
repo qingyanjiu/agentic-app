@@ -233,19 +233,6 @@ def recent_samples(
         return []
 
 
-def client_samples(
-    hop: str,
-    minutes: int = 5,
-    limit: int = 200,
-) -> list[dict[str, Any]]:
-    """取某个 hop 近 N 分钟的客户端样本（只含 latency 非空的点）。"""
-    return [
-        row
-        for row in recent_samples(hop, "client", minutes, limit)
-        if row.get("latency_ms") is not None
-    ]
-
-
 def cleanup(days: int = 7) -> int:
     """删除超过保留期的样本；返回删除行数。"""
     try:

@@ -4,12 +4,15 @@
 
 - 客户端只有前端能测：tf_park_ue 每 10 秒打一次 `/admin/api/ping`
   （带 `cache: no-store`），用 `PerformanceResourceTiming` 和 `Server-Timing`
-  取分段耗时，再 POST 到 `/admin/api/client-probe`；
+  取分段耗时，再 POST 到 `/admin/api/client-probe`。页面没人打开就没有样本，
+  此时回退到服务端对前端站点的主动探测（`TOPOLOGY_FRONTEND_URL`）；
 - sidecar、Agent、MCP 由 `utils/topology_probe.py` 后台探测；
-- 业务平台优先用 mcp-sidecar 上报的**真实业务调用样本**：sidecar 每次调用
-  平台都记一次耗时，每 10 秒打包 POST 到 `/admin/api/platform-probe`，
-  大屏取近 5 分钟 P50；只有窗口内没有真实流量时才回退到合成探针
-  `TOPOLOGY_PLATFORM_URL`。
+- 业务平台有两路数据，优先真实流量：
+  1. mcp-sidecar 每次调用平台都记耗时，每 10 秒打包 POST 到
+     `/admin/api/platform-probe`，大屏取近 5 分钟 P50；
+  2. 没人用业务功能时，sidecar 的 `PlatformProbeScheduler` 每 10 秒探一次
+     认证接口（空凭据，4xx 即算可达），同样走 platform-probe 上报；
+  3. 两路都没有时才回退到 agent 侧的合成探针 `TOPOLOGY_PLATFORM_URL`。
 
 四个端点：
 
@@ -33,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import json
 import statistics
-import threading
 import time
 from typing import Any
 
@@ -42,43 +44,20 @@ from pydantic import BaseModel, Field
 
 from admin_api.auth import require_admin_token, require_screen_access
 from memory.topology_store import (
-    client_samples,
     latest_server,
     recent_samples,
     record,
     record_many,
 )
-from utils.topology_probe import platform_url, probe_interval
+from utils.topology_probe import frontend_url, platform_url, probe_interval
 
 router = APIRouter(prefix="/admin/api", tags=["admin"])
 
 STATUS_OK_MS = 150
 STATUS_WARN_MS = 400
-CLIENT_WINDOW_MINUTES = 5
-CLIENT_SAMPLE_LIMIT = 200
-CLIENT_RATE_LIMIT_SECONDS = 5.0
 PLATFORM_WINDOW_MINUTES = 5
 PLATFORM_SAMPLE_LIMIT = 1000
 PLATFORM_BATCH_LIMIT = 500
-
-# 同一 client_id 5 秒内只收一条；字典定期清掉一分钟没上报的客户端
-_last_seen: dict[str, float] = {}
-_last_seen_lock = threading.Lock()
-
-
-class ClientProbe(BaseModel):
-    """浏览器上报体：只含耗时，不含 token、会话内容或页面地址。"""
-
-    client_id: str = Field(default="", max_length=64)
-    ttfb_ms: float | None = None
-    dns_ms: float | None = None
-    tcp_ms: float | None = None
-    tls_ms: float | None = None
-    queue_ms: float | None = None
-    # tf_park_ue 从 Server-Timing 解析出的原始值：
-    # request_ms = nginx $request_time（整段请求，已含上游）；
-    # upstream_ms = $upstream_response_time
-    server: dict[str, float | None] | None = None
 
 
 class PlatformProbeSample(BaseModel):
@@ -134,20 +113,6 @@ def _parse_detail(raw: Any) -> dict[str, Any] | None:
     return value if isinstance(value, dict) else None
 
 
-def _rate_limited(client_id: str) -> bool:
-    now = time.monotonic()
-    with _last_seen_lock:
-        last = _last_seen.get(client_id)
-        if last is not None and now - last < CLIENT_RATE_LIMIT_SECONDS:
-            return True
-        _last_seen[client_id] = now
-        if len(_last_seen) > 5000:
-            cutoff = now - 60
-            for key in [k for k, v in _last_seen.items() if v < cutoff]:
-                _last_seen.pop(key, None)
-    return False
-
-
 @router.get("/ping", dependencies=[Depends(require_admin_token)])
 def ping() -> Response:
     """客户端探针目标：只回 204 和一个自耗时头，不做任何业务。"""
@@ -158,58 +123,6 @@ def ping() -> Response:
         headers={"Server-Timing": f"agent;dur={elapsed:.1f}"},
     )
 
-
-@router.post(
-    "/client-probe",
-    status_code=204,
-    dependencies=[Depends(require_admin_token)],
-)
-async def client_probe(body: ClientProbe) -> Response:
-    """接收客户端上报；按 client_id 限频，字段做范围校验后落库。"""
-    client_id = (body.client_id or "").strip()[:64] or "anonymous"
-    if _rate_limited(client_id):
-        return Response(status_code=204)
-
-    server = body.server or {}
-    ttfb = _clamp_ms(body.ttfb_ms)
-    request_ms = _clamp_ms(server.get("request_ms"))
-    upstream_ms = _clamp_ms(server.get("upstream_ms"))
-
-    # nginx 段 = 整个请求耗时 − 上游耗时。
-    # 注意 $request_time 已经包含上游，不能直接拿它当 nginx 段，否则会重复扣减。
-    nginx_ms = (
-        max(0, request_ms - upstream_ms)
-        if request_ms is not None and upstream_ms is not None
-        else None
-    )
-
-    detail = {
-        "ttfb_ms": ttfb,
-        "dns_ms": _clamp_ms(body.dns_ms),
-        "tcp_ms": _clamp_ms(body.tcp_ms),
-        "tls_ms": _clamp_ms(body.tls_ms),
-        "queue_ms": _clamp_ms(body.queue_ms),
-        "request_ms": request_ms,
-        "nginx_ms": nginx_ms,
-        "upstream_ms": upstream_ms,
-    }
-
-    # 客户端段 = 总 TTFB − nginx 整段请求耗时（request_ms 已包含上游）。
-    # 大屏不再单列 nginx 节点：nginx 自身耗时只写进 detail，不单独落 hop。
-    client_ms = None
-    if ttfb is not None:
-        client_ms = max(0, ttfb - request_ms) if request_ms is not None else ttfb
-
-    if client_ms is not None:
-        await asyncio.to_thread(
-            record,
-            hop="client",
-            ok=True,
-            latency_ms=client_ms,
-            source="client",
-            detail=detail,
-        )
-    return Response(status_code=204)
 
 
 @router.post(
@@ -315,30 +228,39 @@ async def _platform_hop(max_age: int) -> dict[str, Any]:
 
 @router.get("/system/topology", dependencies=[Depends(require_screen_access)])
 async def system_topology() -> dict[str, Any]:
-    """合并 5 跳：客户端 / 平台取近期样本 P50，其余取服务端最新样本。"""
+    """合并 5 跳：客户端取前端站点探测结果，其余取服务端最新样本。"""
     interval = probe_interval()
     max_age = max(int(interval * 3), 30)
 
-    client_rows = await asyncio.to_thread(
-        client_samples, "client", CLIENT_WINDOW_MINUTES, CLIENT_SAMPLE_LIMIT
-    )
+    async def _client_hop(hop: str) -> dict[str, Any]:
+        # 浏览器上报（hop='client'、source='client'）已于 2026-12-11 下线。
+        # 这一跳现在只有服务端探测：「服务器 → 前端站点」的可达性，
+        # 测不到用户那一侧的网络，所以不再有「优先用浏览器数据」的分支。
+        if frontend_url():
+            row = await asyncio.to_thread(latest_server, "frontend", max_age)
+            if row is not None and row.get("ok") and row.get("latency_ms") is not None:
+                fe_latency = int(row["latency_ms"])
+                detail = _parse_detail(row.get("detail"))
+                detail = dict(detail) if isinstance(detail, dict) else {}
+                detail["mode"] = "server-probe"
+                return {
+                    "id": hop,
+                    "latency_ms": fe_latency,
+                    "status": _status_of(fe_latency),
+                    "source": "server-probe",
+                    "detail": detail,
+                }
 
-    def _client_hop(hop: str, rows: list[dict[str, Any]]) -> dict[str, Any]:
-        values = [
-            int(row["latency_ms"])
-            for row in rows
-            if row.get("latency_ms") is not None
-        ]
-        latency = int(statistics.median(values)) if values else None
+        # 没配 TOPOLOGY_FRONTEND_URL，或探测失败：如实标无样本
         return {
             "id": hop,
-            "latency_ms": latency,
-            "status": _status_of(latency),
-            "source": "client",
-            "detail": _parse_detail(rows[0].get("detail")) if rows else None,
+            "latency_ms": None,
+            "status": "down",
+            "source": "server-probe",
+            "detail": {"mode": "no-samples"},
         }
 
-    hops: list[dict[str, Any]] = [_client_hop("client", client_rows)]
+    hops: list[dict[str, Any]] = [await _client_hop("client")]
 
     for hop in ("sidecar", "agent", "mcp"):
         row = await asyncio.to_thread(latest_server, hop, max_age)
@@ -364,7 +286,6 @@ async def system_topology() -> dict[str, Any]:
         "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
         "interval_s": interval,
         "thresholds": {"ok": STATUS_OK_MS, "warn": STATUS_WARN_MS},
-        "client_samples_5m": len(client_rows),
         "hops": hops,
     }
     return {"code": 0, "data": data, "msg": "ok"}

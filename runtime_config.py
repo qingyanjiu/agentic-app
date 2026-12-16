@@ -117,7 +117,7 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "KB_TOP_K", "检索条数", "知识库检索", "int",
         desc="检索返回的片段数，过大增加首答延迟",
-        unit="条", default="5", min=1, max=50, step=1,
+        unit="条", default="10", min=1, max=50, step=1,
     ),
     Spec(
         "KB_SCORE_THRESHOLD", "相似度阈值", "知识库检索", "float",

@@ -52,10 +52,12 @@ EXCLUDES=(
     # memory/ 是**代码包**（store.py / memory_persistor*.py / session_state.py），
     # 不能整目录排除，只排运行时数据文件，否则部署后启动即
     # ModuleNotFoundError: No module named 'memory'
-    "memory/*.db"
-    "memory/*.db-*"
-    "memory_store.db"
-    "memory_store.json"
+    # 数据库文件一律不打包：*.db 是运行时产物（对话历史 / 探活埋点 / 配置覆盖值），
+    # 把某台机器上的坏库（database disk image is malformed）带进新环境会直接踩坑。
+    # 注意 db/ 目录是 Python 代码、不带 .db 后缀，不受这些通配影响。
+    "*.db"
+    "*.db-*"                     # -wal / -shm / -journal 协调文件
+    "memory_store.json"          # 旧的 json 版存储
     "app.log"
     ".env"                       # 密钥
     ".env.*"
@@ -80,7 +82,7 @@ echo
 echo "自检："
 failed=0
 for probe in ".git/" "agent/intent/models/" ".env" "global_config.json" \
-    "memory_store.db" "exports/"; do
+    "memory_store.db" "chat_history.db" "exports/"; do
     if unzip -Z1 "$OUT" | grep -q "^$probe"; then
         echo "  [x] 仍包含 $probe"
         failed=1
@@ -88,6 +90,16 @@ for probe in ".git/" "agent/intent/models/" ".env" "global_config.json" \
         echo "  [ok] 已排除 $probe"
     fi
 done
+
+# 兜底自检：任何 .db / -wal / -shm / -journal 都不该出现在包里。
+# 只列白名单式的探测会漏（新加一个库就漏一个），这里按后缀整体卡。
+if unzip -Z1 "$OUT" | grep -qE '\.db(-wal|-shm|-journal)?$'; then
+    echo "  [x] 仍包含 .db 数据库文件："
+    unzip -Z1 "$OUT" | grep -E '\.db(-wal|-shm|-journal)?$' | head -5 | sed 's/^/      /'
+    failed=1
+else
+    echo "  [ok] 已排除所有 .db 数据库文件"
+fi
 
 
 # 反向自检：必需的代码包必须在包里。
