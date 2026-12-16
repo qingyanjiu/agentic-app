@@ -13,8 +13,9 @@
 
 - **13 个业务域**：人员态势、安防态势、食堂、车辆、信息发布、能源、会议、消防、周界、孪生巡检、
   设备查询（台账口径）、设备状态、综合概览；69 个子类型。
-- **两级通道**：L1 预路由命中 → 不调模型直接答（模板 + 结构化清单）；
-  L2 loop agent → 模型自选工具、多轮调用，全程流式。
+- **两级通道（仅 `AGENT_BACKEND=python`）**：L1 预路由命中 → 不调模型直接答（模板 + 结构化清单）；
+  L2 loop agent → 模型自选工具、多轮调用，全程流式。切到 `smart-bot` 后端时没有 L1/L2，
+  全部交给 SMART_BOT agent 服务（见下）。
 - **场景控制**：20 个场景动作（切楼层、看监控、改天气、防区布防…），设备名自动解析成点位 tag。
 - **结构化清单**：设备列表由工具层产出 `list` 事件，不经模型改写。
 - **运营统计**：四张埋点表（token 用量 / 每轮时长 / 每次工具调用 / 在线连接采样），
@@ -39,12 +40,42 @@ MCP_BASE_URL=http://<sidecar-host>:2223/mcp    # Java MCP sidecar
 调试页：直接用浏览器打开 `web/index.html`（纯静态，后端不在 8001 时在 URL 上带 `?ws=ws://host:port`）。
 业务端点只有 WS `/chat`；另有 `/admin/api/*` 四个只读统计接口给大屏用（上传/报告/语音这类 HTTP 接口没有）。
 
+### Agent 后端切换（默认 python）
+
+业务问答的 loop 槽位可以换成 SMART_BOT agent 服务：
+
+```bash
+AGENT_BACKEND=smart-bot                       # 默认 python（现有 agent/loop，行为不变）
+SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（默认值同左）
+```
+
+**配置只有一份，就在本仓库**：模型 `LLM_*`（smart-bot 只支持 `LLM_TYPE=openai`）、业务 MCP
+（`mcp_client/mcp_server_config.yaml` + `MCP_BASE_URL`/`MCP_API_KEY`/`MCP_CALL_TIMEOUT`）、业务提示词
+（`SMART_BOT_SYSTEM_PROMPT_FILE`，默认 `agent/smart_bot_prompt.md`）由 `agent/smart_bot_config.py`
+组装，经 `GET /internal/smart-bot/config` 提供给 agent 服务定期拉取（默认 30 秒一次，见 `docs/架构文档.md` 5.5）；
+`SMART_BOT_MCP_SERVERS=local,devicequery` 可选限定暴露给 smart-bot 的 yaml server（留空 = 全部非
+`direct_client` server，scene/knowledge 自动跳过）。可选配置 `SMART_BOT_CONFIG_TOKEN` 作为拉取共享令牌
+（不配时接口只允许本机回环访问）。pi 仓库 `apps/smart-bot-agent` 的 `.env` 只保留进程级参数
+（监听、目录、TTL、`SMART_BOT_AGENT_CONFIG_URL`、拉取间隔/令牌等），模型/MCP/提示词不用再配。
+这些配置也可以在数据库运行时配置里改（`/admin/api/config` 或直接改库；`MCP_SERVERS_JSON` 与
+`SMART_BOT_SYSTEM_PROMPT` 目前 `hidden`，专用配置页面后续再补，见架构文档 5.5.7）。
+`AGENT_BACKEND` / `SMART_BOT_AGENT_URL` 在后台运行时配置（`/admin/api/config`）里也能改，下一轮生效；
+模型/MCP/提示词改动在 agent 下一次拉取（默认 ≤30 秒）后生效。只影响业务问答，`mode=kb`、场景控制、
+历史落盘、埋点与运营后台不变。**`smart-bot` 后端不经过本仓库的意图分类 / L1 预路由 / 槽位抽取 /
+13 域工具**：业务范围与超范围拒答来自下发的系统提示词，不是 Python 过滤；场景 `/mcp/scene` 与
+知识库直连仍在本仓库。能力对照、配置说明和限制见 `docs/架构文档.md` 5.5（重点 5.5.2、5.5.6）。
+
 ## 目录速览
 
 ```
 app.py                 FastAPI 入口：WS /chat、/admin/api 只读统计、分流编排
 admin_api/             运营后台只读统计（token / overview / intent / connections）
 agent/loop/            Loop Agent（router / pipeline / agent / domains / runtime / ws_bridge）
+agent/backend.py       Agent 后端开关（AGENT_BACKEND=python|smart-bot）
+agent/smart_bot_config.py  smart-bot 唯一配置源（LLM / MCP / 提示词）
+agent/smart_bot_config_api.py  GET /internal/smart-bot/config：供 smart-bot-agent 定期拉取配置
+agent/smart_bot_prompt.md  smart-bot 默认业务口径提示词（可用 SMART_BOT_SYSTEM_PROMPT_FILE 覆盖）
+agent/smart_bot_bridge.py  SMART_BOT agent 服务 WS 桥接（AGENT_BACKEND=smart-bot 时启用）
 agent/scene_control.py UE 场景控制编排（顺序调用，无图引擎）
 agent/intent/          意图分类（BGE 向量）+ 槽位抽取（正则/词典）
 mcp_client/            MCP 配置与直连客户端（scene / knowledge）
@@ -73,11 +104,11 @@ python tools/eval_intent.py                  # 意图识别评测门禁（分级
 | 文档 | 用途 |
 |---|---|
 | [`docs/架构文档.md`](docs/架构文档.md) | 架构、协议、环境变量、已知限制（**先看这个**） |
-| [`docs/Java-MCP接口清单与Mock返回格式.md`](docs/Java-MCP接口清单与Mock返回格式.md) | MCP 工具与字段口径 |
+| [`docs/Java-MCP接口清单与模拟返回格式.md`](docs/Java-MCP接口清单与模拟返回格式.md) | MCP 工具与字段口径 |
 | [`docs/UE场景控制接入说明.md`](docs/UE场景控制接入说明.md) | 场景工具清单与 UE 侧对接 |
-| [`docs/前端对接-list事件.md`](docs/前端对接-list事件.md) | `list` 事件与前端渲染契约 |
-| [`docs/loop-agent-TODO.md`](docs/loop-agent-TODO.md) | 在办清单与优先级 |
-| [`docs/loop-agent-skill方案.md`](docs/loop-agent-skill方案.md) | skill 化方案（未实施） |
+| [`docs/前端对接-设备清单事件.md`](docs/前端对接-设备清单事件.md) | `list` 事件与前端渲染契约 |
+| [`docs/智能体待办清单.md`](docs/智能体待办清单.md) | 在办清单与优先级 |
+| [`docs/智能体技能化方案.md`](docs/智能体技能化方案.md) | skill 化方案（未实施） |
 | [`docs/问题排查记录.md`](docs/问题排查记录.md) | 历史 bug 案例（代码注释按「案例 N」引用） |
 | [`docs/语料评测记录.md`](docs/语料评测记录.md) | 意图分类基线与阈值依据 |
 | [`docs/测试方案.md`](docs/测试方案.md) | 分层测试与门禁 |

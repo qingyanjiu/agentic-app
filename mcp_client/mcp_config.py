@@ -91,16 +91,41 @@ def resolve_base_url(yaml_base: str | None) -> str | None:
 
 
 def load_servers(yaml_path: str) -> dict:
-    """读 yaml 并返回补全过 url 的 mcp_servers 段。
+    """读 MCP 配置并返回补全过 url 的 mcp_servers 段。
 
-    base 地址来源：环境变量 `MCP_BASE_URL` > yaml 顶层的 `mcp_base_url`。
+    配置来源优先级：运行时配置/环境变量 `MCP_SERVERS_JSON`（数据库配置会回写到环境变量）
+    > `yaml_path`。JSON 形状与 yaml 一致：`{"mcp_base_url": "...", "mcp_servers": {...}}`。
+    base 地址来源：`MCP_BASE_URL`（运行时配置/环境变量）> 配置顶层 `mcp_base_url`。
     url 已经是完整 http(s) 地址的条目不参与，老配置不受影响。
     """
-    import yaml
-
-    with open(yaml_path, encoding="utf-8") as handle:
-        conf = yaml.safe_load(handle) or {}
+    conf = _load_config(yaml_path)
     servers = conf.get("mcp_servers", {}) or {}
     return apply_api_key(
         apply_base_url(servers, resolve_base_url(conf.get("mcp_base_url")))
     )
+
+
+def _load_config(yaml_path: str) -> dict:
+    """优先读 `MCP_SERVERS_JSON`（数据库配置），为空再读 yaml 文件。"""
+    raw_json = (os.getenv("MCP_SERVERS_JSON") or "").strip()
+    if raw_json:
+        import json
+
+        try:
+            conf = json.loads(raw_json)
+        except ValueError as exc:
+            raise ValueError(f"MCP_SERVERS_JSON 不是合法 JSON: {exc}") from exc
+        if not isinstance(conf, dict):
+            raise ValueError("MCP_SERVERS_JSON 必须是 JSON 对象")
+        servers = conf.get("mcp_servers")
+        if servers is not None and not isinstance(servers, dict):
+            raise ValueError("MCP_SERVERS_JSON 的 mcp_servers 必须是对象")
+        return conf
+
+    import yaml
+
+    with open(yaml_path, encoding="utf-8") as handle:
+        conf = yaml.safe_load(handle) or {}
+    if not isinstance(conf, dict):
+        raise ValueError(f"{yaml_path} 内容必须是对象")
+    return conf

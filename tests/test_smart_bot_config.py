@@ -1,0 +1,144 @@
+# -*- coding: utf-8 -*-
+"""smart-bot 统一配置构建测试（agent/smart_bot_config.py）。"""
+from __future__ import annotations
+
+import os
+
+import pytest
+
+import runtime_config as rc
+from agent import smart_bot_config as cfg
+
+
+def _isolate(monkeypatch, tmp_path):
+    monkeypatch.setattr(rc, "_CACHE", {}, raising=False)
+    monkeypatch.setenv("LLM_TYPE", "openai")
+    monkeypatch.setenv("LLM_BASE_URL", "https://llm.test/v1")
+    monkeypatch.setenv("LLM_MODEL", "test-model")
+    monkeypatch.setenv("LLM_API_KEY", "test-key")
+    monkeypatch.setenv("LLM_MAX_TOKENS", "4096")
+    monkeypatch.setenv("MCP_BASE_URL", "http://127.0.0.1:2223/mcp")
+    monkeypatch.setenv("MCP_API_KEY", "test-mcp-key")
+    monkeypatch.setenv("MCP_CALL_TIMEOUT", "15")
+    monkeypatch.delenv("SMART_BOT_MCP_SERVERS", raising=False)
+    prompt = tmp_path / "prompt.md"
+    prompt.write_text("你是测试助手。", encoding="utf-8")
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(prompt))
+
+
+def test_build_agent_config_uses_same_llm_mcp_and_prompt_sources(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("SMART_BOT_MCP_SERVERS", "local")
+    config = cfg.build_agent_config()
+
+    assert config["llm"] == {
+        "base_url": "https://llm.test/v1",
+        "model": "test-model",
+        "api_key": "test-key",
+        "max_tokens": 4096,
+    }
+    assert config["system_prompt"] == "你是测试助手。"
+    assert config["mcp_servers"] == {
+        "local": {
+            "url": "http://127.0.0.1:2223/mcp/personStatus",
+            "headers": {"Authorization": "Bearer test-mcp-key"},
+            "timeout": 15.0,
+        }
+    }
+
+
+def test_mcp_servers_exclude_direct_client_scene_and_knowledge(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    servers = cfg.build_agent_config()["mcp_servers"]
+    assert "scene" not in servers
+    assert "knowledge" not in servers
+    assert "local" in servers
+    assert "devicequery" in servers
+    for entry in servers.values():
+        assert entry["url"].startswith("http://127.0.0.1:2223/mcp/")
+        assert entry["headers"]["Authorization"] == "Bearer test-mcp-key"
+
+
+def test_mcp_call_timeout_is_pushed(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("SMART_BOT_MCP_SERVERS", "local")
+    monkeypatch.setenv("MCP_CALL_TIMEOUT", "12.5")
+    assert cfg.build_agent_config()["mcp_servers"]["local"]["timeout"] == 12.5
+
+
+def test_unknown_mcp_server_in_filter_is_rejected(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("SMART_BOT_MCP_SERVERS", "local,noSuchServer")
+    with pytest.raises(cfg.SmartBotConfigError, match="noSuchServer"):
+        cfg.build_agent_config()
+
+
+def test_rejects_non_openai_llm_type(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("LLM_TYPE", "ollama")
+    with pytest.raises(cfg.SmartBotConfigError, match="LLM_TYPE=openai"):
+        cfg.build_agent_config()
+
+
+def test_rejects_missing_llm_api_key(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.delenv("LLM_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    with pytest.raises(cfg.SmartBotConfigError, match="LLM_API_KEY"):
+        cfg.build_agent_config()
+
+
+def test_rejects_missing_or_empty_system_prompt_file(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(tmp_path / "missing.md"))
+    with pytest.raises(cfg.SmartBotConfigError, match="不可读"):
+        cfg.build_agent_config()
+
+    empty = tmp_path / "empty.md"
+    empty.write_text("   \n", encoding="utf-8")
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(empty))
+    with pytest.raises(cfg.SmartBotConfigError, match="为空"):
+        cfg.build_agent_config()
+
+
+def test_default_prompt_file_exists():
+    """默认提示词（agent/smart_bot_prompt.md）随仓库提供，可直接使用。"""
+    assert os.path.isfile(cfg.DEFAULT_SYSTEM_PROMPT_FILE)
+
+
+def test_runtime_prompt_overrides_file(monkeypatch, tmp_path):
+    """数据库运行时配置 SMART_BOT_SYSTEM_PROMPT 优先于提示词文件。"""
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setattr(rc, "_CACHE", {"SMART_BOT_SYSTEM_PROMPT": "数据库提示词。"}, raising=False)
+    assert cfg.build_agent_config()["system_prompt"] == "数据库提示词。"
+
+
+def test_runtime_mcp_whitelist_overrides_env(monkeypatch, tmp_path):
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.setenv("SMART_BOT_MCP_SERVERS", "local,devicequery")
+    monkeypatch.setattr(rc, "_CACHE", {"SMART_BOT_MCP_SERVERS": "devicequery"}, raising=False)
+    servers = cfg.build_agent_config()["mcp_servers"]
+    assert list(servers) == ["devicequery"]
+
+
+def test_mcp_servers_json_drives_smart_bot_config(monkeypatch, tmp_path):
+    """运行时配置 MCP_SERVERS_JSON 决定下发给 smart-bot 的 MCP 列表。"""
+    import json
+
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.delenv("SMART_BOT_MCP_SERVERS", raising=False)
+    monkeypatch.setenv(
+        "MCP_SERVERS_JSON",
+        json.dumps(
+            {
+                "mcp_servers": {
+                    "local": {"url": "/personStatus"},
+                    "scene": {"url": "/scene", "direct_client": True},
+                }
+            }
+        ),
+    )
+    servers = cfg.build_agent_config()["mcp_servers"]
+    assert list(servers) == ["local"]
+    assert servers["local"]["url"] == "http://127.0.0.1:2223/mcp/personStatus"
+    assert servers["local"]["headers"]["Authorization"] == "Bearer test-mcp-key"

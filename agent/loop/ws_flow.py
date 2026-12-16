@@ -27,16 +27,25 @@ async def await_turn_with_stop(
     session_id: str,
     inbox: "asyncio.Queue[Any]",
     pending_payloads: list,
+    stop=None,
 ) -> Any:
     """等这一轮跑完，期间继续从 inbox 取消息。
 
-    - `{"type": "stop"}` → 置该轮 cancel（LoopAgent 在下一个检查点退出）；
+    - `{"type": "stop"}` → 通知该轮停止（LoopAgent 在下一个检查点退出）；
     - 别的消息（用户抢着又发一句）→ 进 `pending_payloads`，本轮结束后再处理；
     - `None`（收包 task 报告连接断开）→ 停止本轮并把 None 排进队列，让主循环退出。
 
+    `stop`：可选的停止回调（`() -> bool`）。不传时沿用 python loop 的
+    `ws_bridge.request_stop(user_id, session_id)`；pi 后端传自己的 `request_stop`，
+    本函数不关心是哪种后端。
+
     :return: `turn_task` 的结果
     """
-    from .ws_bridge import request_stop
+    if stop is None:
+        from .ws_bridge import request_stop
+
+        def stop():
+            return request_stop(user_id, session_id)
 
     while not turn_task.done():
         nxt = asyncio.create_task(inbox.get())
@@ -47,7 +56,7 @@ async def await_turn_with_stop(
             raw = nxt.result()
             if raw is None:
                 # 客户端断开：尽力停掉本轮，并让主循环知道该收尾了
-                request_stop(user_id, session_id)
+                stop()
                 pending_payloads.append(None)
                 continue
             try:
@@ -55,7 +64,7 @@ async def await_turn_with_stop(
             except Exception:
                 payload = {}
             if str(payload.get("type") or "").lower() == "stop":
-                handled = request_stop(user_id, session_id)
+                handled = stop()
                 logger.info(
                     f"[loop] 收到停止请求 handled={handled} -- {user_id}:{session_id}"
                 )

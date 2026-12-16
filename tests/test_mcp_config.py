@@ -204,6 +204,43 @@ def test_scene_client_sends_authorization(monkeypatch):
     assert headers["X-Session-Id"] == "sess-1"
 
 
+def test_mcp_servers_json_overrides_yaml(monkeypatch):
+    """运行时配置 MCP_SERVERS_JSON 优先于 yaml，两个后端共用。"""
+    import json
+
+    monkeypatch.setenv("MCP_BASE_URL", "http://override/mcp")
+    monkeypatch.setenv("MCP_API_KEY", "key-1")
+    monkeypatch.setenv(
+        "MCP_SERVERS_JSON",
+        json.dumps(
+            {
+                "mcp_base_url": "http://from-json/mcp",
+                "mcp_servers": {
+                    "local": {"url": "/personStatus"},
+                    "scene": {"url": "/scene", "direct_client": True},
+                },
+            }
+        ),
+    )
+
+    conf = load_servers("mcp_client/mcp_server_config.yaml")
+
+    assert list(conf) == ["local", "scene"]
+    assert conf["local"]["url"] == "http://override/mcp/personStatus"
+    assert conf["local"]["headers"]["Authorization"] == "Bearer key-1"
+    assert conf["scene"]["direct_client"] is True
+
+
+def test_invalid_mcp_servers_json_raises(monkeypatch):
+    monkeypatch.setenv("MCP_SERVERS_JSON", "{not json")
+    try:
+        load_servers("mcp_client/mcp_server_config.yaml")
+    except ValueError as exc:
+        assert "MCP_SERVERS_JSON" in str(exc)
+    else:
+        raise AssertionError("expected ValueError")
+
+
 def test_knowledge_client_sends_authorization(monkeypatch):
     """知识库 sidecar 兜底路径也是自己建连接，鉴权头同样得自己带。
 

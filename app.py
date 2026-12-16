@@ -115,6 +115,10 @@ app.add_middleware(
 from admin_api import router as admin_api_router
 
 app.include_router(admin_api_router)
+# smart-bot-agent 拉取模型 / MCP / 提示词的内部配置接口（见 agent/smart_bot_config_api.py）
+from agent.smart_bot_config_api import router as smart_bot_config_router
+
+app.include_router(smart_bot_config_router)
 # ============================================================
 # 会话历史只读接口（默认不挂载）
 #
@@ -298,6 +302,13 @@ async def startup():
         logger.info(f"[startup] 路由模式: {get_rollout().describe()}")
     except Exception as e:  # noqa: BLE001 日志不该带崩启动
         logger.warning(f"[startup] 读取路由模式失败: {type(e).__name__} {e}")
+    # Agent 后端开关（AGENT_BACKEND=python 走现有 loop，smart-bot 走 SMART_BOT agent 服务）
+    try:
+        from agent.backend import describe as describe_backend
+
+        logger.info(f"[startup] Agent 后端: {describe_backend()}")
+    except Exception as e:  # noqa: BLE001 日志不该带崩启动
+        logger.warning(f"[startup] 读取 Agent 后端失败: {type(e).__name__} {e}")
     _start_prewarm()
     # 会话池监控：与预热无关，PREWARM_ON_STARTUP=0 时也要开
     _prewarm_tasks.append(asyncio.create_task(_watch_session_pool()))
@@ -1009,18 +1020,38 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
                     if loop_decision.enabled and not _scene_followup_pending(
                         user_id, session_id, query
                     ):
-                        # 本轮放任务里跑，主循环趁机继续收消息 →
-                        # 用户点"停止"能立刻置 cancel，不用等这一轮跑完
-                        turn_task = asyncio.create_task(
-                            loop_handle_chat(
-                                websocket, query, user_id, str(session_id), llm, loop_decision
-                            )
-                        )
+                        from agent.backend import is_smart_bot_backend
                         from agent.loop.ws_flow import await_turn_with_stop
 
-                        loop_handled = await await_turn_with_stop(
-                            turn_task, user_id, str(session_id), inbox, pending_payloads
-                        )
+                        # 本轮放任务里跑，主循环趁机继续收消息 →
+                        # 用户点"停止"能立刻置 cancel，不用等这一轮跑完
+                        if is_smart_bot_backend():
+                            # AGENT_BACKEND=smart-bot：同一槽位改走 SMART_BOT agent 服务（见 agent/smart_bot_bridge.py）
+                            from agent.smart_bot_bridge import handle_chat as smart_bot_handle_chat
+                            from agent.smart_bot_bridge import request_stop as smart_bot_request_stop
+
+                            turn_task = asyncio.create_task(
+                                smart_bot_handle_chat(
+                                    websocket, query, user_id, str(session_id), payload.get("mode")
+                                )
+                            )
+                            loop_handled = await await_turn_with_stop(
+                                turn_task,
+                                user_id,
+                                str(session_id),
+                                inbox,
+                                pending_payloads,
+                                stop=lambda: smart_bot_request_stop(user_id, str(session_id)),
+                            )
+                        else:
+                            turn_task = asyncio.create_task(
+                                loop_handle_chat(
+                                    websocket, query, user_id, str(session_id), llm, loop_decision
+                                )
+                            )
+                            loop_handled = await await_turn_with_stop(
+                                turn_task, user_id, str(session_id), inbox, pending_payloads
+                            )
                         if loop_handled:
                             continue
                 except Exception as loop_err:

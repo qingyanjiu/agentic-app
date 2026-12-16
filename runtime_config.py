@@ -268,6 +268,44 @@ SPECS: tuple[Spec, ...] = (
         reload=RELOAD_ROLLOUT,
     ),
 
+    # ---------- 五之二、Agent 后端 ----------
+    Spec(
+        "AGENT_BACKEND", "Agent 后端", "Agent 后端", "enum",
+        desc="python 走现有 agent/loop；smart-bot 走 SMART_BOT agent 服务（WS 桥接）",
+        default="python", options=("python", "smart-bot"),
+        note="下一轮对话生效；只影响业务问答，场景控制与知识库不受影响",
+    ),
+    Spec(
+        "SMART_BOT_AGENT_URL", "Agent 服务地址", "Agent 后端", "text",
+        desc="SMART_BOT agent 服务的 WebSocket 地址",
+        note="仅 Agent 后端 = smart-bot 时生效；留空用默认 ws://127.0.0.1:8100/agent",
+    ),
+    Spec(
+        "SMART_BOT_SYSTEM_PROMPT", "业务提示词", "Agent 后端", "text",
+        desc="smart-bot 的业务口径系统提示词文本；优先于 SMART_BOT_SYSTEM_PROMPT_FILE",
+        note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 agent/smart_bot_prompt.md；下一次拉取生效；配置页面后续再补",
+        hidden=True,
+    ),
+
+    # ---------- 五之三、业务 MCP 配置 ----------
+    Spec(
+        "MCP_BASE_URL", "MCP 服务地址", "MCP 配置", "text",
+        desc="sidecar 的 MCP base 地址；覆盖 mcp_server_config.yaml 的 mcp_base_url",
+        note="python 直连、场景/知识库与 smart-bot 拉取都用它；改完新会话/下一次拉取生效",
+        effect=NEW_SESSION,
+    ),
+    Spec(
+        "MCP_SERVERS_JSON", "MCP 服务列表（JSON）", "MCP 配置", "text",
+        desc="mcp_server_config.yaml 的等价 JSON：{\"mcp_base_url\":\"...\",\"mcp_servers\":{name:{url,headers,direct_client}}}",
+        note="留空 = 用 mcp_client/mcp_server_config.yaml；改动后新会话/下一次拉取生效；配置页面后续再补",
+        effect=NEW_SESSION, hidden=True,
+    ),
+    Spec(
+        "SMART_BOT_MCP_SERVERS", "smart-bot MCP 白名单", "MCP 配置", "text",
+        desc="只暴露这些 MCP server（逗号分隔，写配置里的键名，如 local,devicequery）",
+        note="留空 = 全部非 direct_client server；仅 smart-bot 生效，下一次拉取生效",
+    ),
+
     # ---------- 六、接入密钥 ----------
     Spec(
         "MCP_API_KEY", "MCP 访问密钥", "接入密钥", "secret",
@@ -281,7 +319,7 @@ _SPEC_BY_NAME: dict[str, Spec] = {s.name: s for s in SPECS}
 
 # 按 group 的展示顺序
 GROUP_ORDER: tuple[str, ...] = (
-    "知识库检索", "模型", "超时", "会话与缓存", "灰度", "接入密钥",
+    "知识库检索", "模型", "超时", "会话与缓存", "灰度", "Agent 后端", "MCP 配置", "接入密钥",
 )
 
 # 进程内唯一事实：库里的覆盖值。

@@ -40,7 +40,7 @@ def cfg(tmp_path, monkeypatch):
 # ============================================================
 
 def test_registry_has_expected_items():
-    assert len(rc.SPECS) == 30
+    assert len(rc.SPECS) == 36
 
 
 def test_registry_names_are_unique():
@@ -355,7 +355,33 @@ def test_hidden_items_keep_validation(cfg):
 def test_reload_targets_flags_llm_and_rollout():
     assert rc.reload_targets(["LLM_MODEL"]) == {rc.RELOAD_LLM}
     assert rc.reload_targets(["AGENT_MODE"]) == {rc.RELOAD_ROLLOUT}
+    # Agent 后端开关是每轮实时读取的，不需要重建任何单例
+    assert rc.reload_targets(["AGENT_BACKEND"]) == set()
     assert rc.reload_targets(["KB_TOP_K", "MCP_CALL_TIMEOUT"]) == set()
+
+
+def test_agent_backend_specs():
+    spec = rc._SPEC_BY_NAME["AGENT_BACKEND"]
+    assert spec.kind == "enum"
+    assert spec.options == ("python", "smart-bot")
+    assert spec.default == "python"
+    url = rc._SPEC_BY_NAME["SMART_BOT_AGENT_URL"]
+    assert url.kind == "text"
+    assert url.effect == rc.IMMEDIATE
+
+
+def test_mcp_and_prompt_db_specs():
+    """MCP 列表/地址/白名单与 smart-bot 提示词也走数据库运行时配置。"""
+    assert rc._SPEC_BY_NAME["MCP_BASE_URL"].kind == "text"
+    assert rc._SPEC_BY_NAME["MCP_BASE_URL"].group == "MCP 配置"
+    assert rc._SPEC_BY_NAME["MCP_SERVERS_JSON"].kind == "text"
+    assert rc._SPEC_BY_NAME["MCP_SERVERS_JSON"].hidden is True
+    assert rc._SPEC_BY_NAME["SMART_BOT_MCP_SERVERS"].kind == "text"
+    assert rc._SPEC_BY_NAME["SMART_BOT_MCP_SERVERS"].hidden is False
+    prompt = rc._SPEC_BY_NAME["SMART_BOT_SYSTEM_PROMPT"]
+    assert prompt.kind == "text"
+    assert prompt.group == "Agent 后端"
+    assert prompt.hidden is True
 
 
 def test_run_reload_hooks_calls_registered_hook(cfg):

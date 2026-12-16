@@ -106,6 +106,28 @@ def test_stop_message_interrupts_turn():
     asyncio.run(scenario())
 
 
+def test_custom_stop_callback_is_used():
+    """SMART_BOT 后端等其它链路可以传自己的停止回调，不依赖 ws_bridge.request_stop。"""
+
+    async def scenario():
+        inbox: asyncio.Queue = asyncio.Queue()
+        pending: list = []
+        called: list[bool] = []
+
+        def stop():
+            called.append(True)
+            return True
+
+        turn = _queue_turn("正常答完", delay=0.08)
+        await inbox.put(json.dumps({"type": "stop"}))
+        out = await await_turn_with_stop(turn, "u", "s", inbox, pending, stop=stop)
+        assert out == "正常答完"
+        assert called == [True]
+        assert pending == []
+
+    asyncio.run(scenario())
+
+
 def test_mid_turn_message_is_queued_not_lost():
     """本轮进行中用户又发了一句：排队，别丢。"""
 
