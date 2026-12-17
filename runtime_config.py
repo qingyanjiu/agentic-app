@@ -27,7 +27,7 @@
 
 ## 单进程前提
 
-`scripts/docker-start.sh` 起的是 `uvicorn app:app`，没有 `--workers`。
+`deploy/docker-start.sh` 起的是 `uvicorn app:app`，没有 `--workers`。
 每个进程各存一份内存缓存，在这个前提下是安全的。将来加多 worker
 需要加版本号轮询，接口已经留好了 `reload()`。
 

@@ -1,0 +1,356 @@
+# 完整栈：agentic-app（Python agent）+ smart-bot-agent（pi 智能体）+ mcp-sidecar（Java MCP 边车）
+#
+# 用法（在 agentic-app 仓库的 deploy 目录执行）：
+#   cd /Users/louisliu/dev/AI_projects/agentic-app/deploy
+#   cp env.docker.example .env
+#   chmod 600 .env
+#   # 编辑 .env，至少填写 LLM_API_KEY、MCP_API_KEY、SMART_BOT_CONFIG_TOKEN 和 sidecar 平台凭据
+#   docker compose config -q
+#   docker compose up -d
+#   docker compose logs -f
+#   docker compose ps
+#   docker compose down
+#
+# 镜像准备（各项目自带 Dockerfile）：
+#   # agentic-app（也可 docker load 导入已有镜像）
+#   cd /Users/louisliu/dev/AI_projects/agentic-app
+#   docker build -f deploy/Dockerfile -t qingyanjiu/langchain:slim .
+#
+#   # smart-bot-agent（上下文必须是 pi 仓库根目录）
+#   cd /Users/louisliu/dev/AI_projects/pi
+#   docker build -f apps/smart-bot-agent/Dockerfile -t smart-bot-agent:latest .
+#
+#   # mcp-sidecar（先 mvn package 生成 target/*.jar）
+#   cd /Users/louisliu/dev/AI_projects/mcp-sidecar
+#   mvn clean package
+#   cp target/mcp-sidecar.jar deploy/
+#   docker build -t qingyanjiu/mcp-sidecar:latest .
+#   # sidecar 运行时目录必须存在 jar：${MCP_CODE_DIR}/deploy/mcp-sidecar.jar
+#
+# 对外只有一个入口：宿主机 Nginx 的 80/443 → 127.0.0.1:2222（mcp-sidecar）
+#   /llm/chat、/llm/gen_doc、/ws/scene → sidecar 的 WS 代理 → agentic-app:8001
+#   /admin/api/**、/chat/sessions/**   → sidecar 的 HTTP/WS 代理 → agentic-app:8001
+# agentic-app 的 8001 只在容器网络里 expose，宿主机和浏览器都碰不到它。
+#   agentic-app → mcp-sidecar:2223 (/mcp/**，只走容器网络，不发布到宿主机)
+#   agentic-app → smart-bot-agent:8100 (/agent WS，只走容器网络)
+#   smart-bot-agent → agentic-app:8001 (/internal/smart-bot/config，只走容器网络)
+#   9970（sidecar actuator）只在容器内探活，不发布到宿主机
+#
+# 设计约定：
+#   1. 镜像只装运行时环境；agentic-app / sidecar 的业务代码以宿主机挂载目录为准，改完 restart 生效。
+#   2. smart-bot-agent 镜像包含 Node 源码与已构建依赖；数据目录用 SMART_BOT_DATA_DIR 挂载持久化。
+#   3. 网络名保留 ai-agenic-network，和 sidecar 旧 compose 兼容；不要同时启动两份 compose。
+#   4. 想从宿主机直连 app 调试，把 agentic-app 的 ports 注释取消（只绑 127.0.0.1）。
+#   5. redis 默认不启动；要自包含就 REDIS_HOST=redis 并 docker compose --profile redis up -d。
+#
+# 所有可配置变量及说明见 deploy/env.docker.example 与 deploy/部署与配置说明.md。
+# 旧 compose（agentic-app/docker-compose.dev.yml、mcp-sidecar/docker-compose.yml）已删除，
+# sidecar 里原来的 env.docker.example / .env.example 暂时保留。
+
+name: agentic-stack
+
+x-common: &common
+  restart: ${RESTART_POLICY:-unless-stopped}
+  extra_hosts:
+    # 容器内访问宿主机服务（宿主机上的 redis / MCP）用 host.docker.internal
+    - host.docker.internal:host-gateway
+  networks:
+    - ai-agenic-network
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
+
+services:
+  # ---------- python 侧：不对外开端口 ----------
+  agentic-app:
+    <<: *common
+    image: ${AGENTIC_IMAGE:-qingyanjiu/langchain:slim}
+    container_name: agentic-app
+    hostname: agentic-app
+    working_dir: /root/agentic-app
+    # 入口用挂载进来的脚本：启动行为跟着仓库代码走，不固化在镜像里
+    entrypoint: ["/bin/bash", "/root/agentic-app/deploy/docker-start.sh"]
+    # 不发布到宿主机，只 expose 给容器网络。
+    # 运营大屏 / 配置中心（agent_back）要调的 /admin/api/**，由 mcp-sidecar
+    # 反过来代理：sidecar 和 agent 在同一 compose 网络，用服务名直连
+    # agentic-app:8001，宿主机和浏览器都碰不到这个端口。
+    expose:
+      - "${APP_PORT:-8001}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      PYTHONUNBUFFERED: "1"
+      PIP_NO_CACHE_DIR: "1"
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+      APP_HOST: 0.0.0.0
+      APP_PORT: ${APP_PORT:-8001}
+      RELOAD: ${RELOAD:-false}
+      INSTALL_DEPS: ${INSTALL_DEPS:-0}
+      WAIT_FOR_HOST: ${WAIT_FOR_HOST:-}
+      WAIT_TIMEOUT: ${WAIT_TIMEOUT:-60}
+      EXTRA_UVICORN_ARGS: ${EXTRA_UVICORN_ARGS:-}
+      # 模型密钥统一只用 LLM_API_KEY（SILICON_API_KEY 已废弃）
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      # 旧名兼容：LLM_API_KEY 留空时代码才会回退读它，新部署留空即可
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      # 客户端类型：openai（OpenAI 兼容接口）/ ollama（本地 Ollama），留空=openai
+      LLM_TYPE: ${LLM_TYPE:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-8192}
+      LLM_TEMPERATURE: ${LLM_TEMPERATURE:-0}
+      LLM_THINKING: ${LLM_THINKING:-}
+      LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-}
+      # 意图模型：已从旧容器拷到项目的 agent/intent/models/BAAI_bge-small-zh-v1.5，
+      # 随代码目录一起挂载，不用额外卷；想改回让 HF 自己下载就把它置空
+      INTENT_MODEL_PATH: ${INTENT_MODEL_PATH:-/root/agentic-app/agent/intent/models/BAAI_bge-small-zh-v1.5}
+      # 启动级路由：loop=全量新链路（等价 percent=100）/ legacy=全走旧逻辑 / auto=按灰度变量
+      # 改完 docker compose up -d（或 restart）生效；日志首行会打印实际生效模式
+      AGENT_MODE: ${AGENT_MODE:-auto}
+      # 灰度变量：只在 AGENT_MODE=auto 时生效。不在这里声明，.env 里写了也进不到容器
+      LOOP_ROLLOUT_PERCENT: ${LOOP_ROLLOUT_PERCENT:-}
+      LOOP_ROLLOUT_USERS: ${LOOP_ROLLOUT_USERS:-}
+      # ---- Agent 后端：python 现有 loop / smart-bot agent 服务 ----
+      AGENT_BACKEND: ${AGENT_BACKEND:-smart-bot}
+      # smart-bot-agent WebSocket 地址（容器网络服务名；本机联调才写 127.0.0.1）
+      SMART_BOT_AGENT_URL: ${SMART_BOT_AGENT_URL:-ws://smart-bot-agent:8100/agent}
+      # smart-bot-agent 拉取 GET /internal/smart-bot/config 的共享令牌。
+      # 跨容器访问不是回环，必须配置非空；smart-bot 侧用同名值映射到 SMART_BOT_AGENT_CONFIG_TOKEN。
+      SMART_BOT_CONFIG_TOKEN: ${SMART_BOT_CONFIG_TOKEN:-}
+      SMART_BOT_MCP_SERVERS: ${SMART_BOT_MCP_SERVERS:-}
+      SMART_BOT_SYSTEM_PROMPT: ${SMART_BOT_SYSTEM_PROMPT:-}
+      SMART_BOT_SYSTEM_PROMPT_FILE: ${SMART_BOT_SYSTEM_PROMPT_FILE:-config/smart_bot_prompt.md}
+      # ---- MCP 配置 ----
+      # 所有 MCP 端点的 base，覆盖 mcp_servers.yaml 里的 mcp_base_url。
+      # 容器内走服务名，部署时不用再改仓库里的 yaml
+      MCP_BASE_URL: ${MCP_BASE_URL:-http://mcp-sidecar:2223/mcp}
+      # UE 场景控制的 MCP 端点：走内网端口 2223，公网 2222 已不开放 /mcp/**
+      SCENE_MCP_URL: ${SCENE_MCP_URL:-http://mcp-sidecar:2223/mcp/scene}
+      # /mcp/** 应用层鉴权 key（SEC-08）：必须与 mcp-sidecar 的 MCP_API_KEY 一致
+      MCP_API_KEY: ${MCP_API_KEY:-}
+      # MCP 配置来源：数据库 MCP_SERVERS_JSON > MCP_SERVERS_FILE > config/mcp_servers.yaml
+      MCP_SERVERS_FILE: ${MCP_SERVERS_FILE:-config/mcp_servers.yaml}
+      MCP_SERVERS_JSON: ${MCP_SERVERS_JSON:-}
+      # 运营后台鉴权：留空即不启用，但必须在这里声明，否则 .env 里配了也进不到容器
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+      SCREEN_TOKEN: ${SCREEN_TOKEN:-}
+      CONFIG_TOKEN: ${CONFIG_TOKEN:-}
+      # MCP 调用超时（秒）：单次调用 15s，外层 17s；超时不再重试
+      MCP_CALL_TIMEOUT: ${MCP_CALL_TIMEOUT:-15}
+      MCP_CONNECT_TIMEOUT: ${MCP_CONNECT_TIMEOUT:-10}
+      LOOP_TOOL_TIMEOUT: ${LOOP_TOOL_TIMEOUT:-17}
+      PREWARM_ON_STARTUP: ${PREWARM_ON_STARTUP:-}
+      # 知识库检索：KB_BASE_URL + KB_API_KEY 都填就走平台接口直连（不经 sidecar）；
+      # 都留空则回落到 sidecar 的 /mcp/knowledge
+      KB_BASE_URL: ${KB_BASE_URL:-}
+      KB_API_KEY: ${KB_API_KEY:-}
+      KB_RETRIEVAL_PATH: ${KB_RETRIEVAL_PATH:-/v1/api_key/datasets/draft}
+      KB_DATASET_IDS: ${KB_DATASET_IDS:-}
+      KB_TOP_K: ${KB_TOP_K:-5}
+      KB_SCORE_THRESHOLD: ${KB_SCORE_THRESHOLD:-}
+      KB_RERANK_ENABLE: ${KB_RERANK_ENABLE:-1}
+      KB_RERANK_PROVIDER: ${KB_RERANK_PROVIDER:-tong_yi}
+      KB_RERANK_MODEL: ${KB_RERANK_MODEL:-gte-rerank}
+      KB_TIMEOUT: ${KB_TIMEOUT:-20}
+      KB_SEGMENT_MAX_CHARS: ${KB_SEGMENT_MAX_CHARS:-800}
+      KB_VECTOR_WEIGHT: ${KB_VECTOR_WEIGHT:-1.0}
+      KB_KEYWORD_WEIGHT: ${KB_KEYWORD_WEIGHT:-0.0}
+      # 会话记忆空闲有效期 / 设备台账缓存
+      SESSION_TTL_SECONDS: ${SESSION_TTL_SECONDS:-1800}
+      DEVICE_CACHE_TTL: ${DEVICE_CACHE_TTL:-}
+      # 0 = 关闭 MCP 工具动态发现（只用显式工具）
+      LOOP_DISCOVER: ${LOOP_DISCOVER:-1}
+      # ---- 持久化后端（db/：对话历史 + 埋点 + 探活 + 运行时配置）----
+      MEMORY_DB_BACKEND: ${MEMORY_DB_BACKEND:-}
+      MEMORY_STORE_URL_MYSQL: ${MEMORY_STORE_URL_MYSQL:-}
+      CHAT_DB_PATH: ${CHAT_DB_PATH:-}
+      CHAT_RETENTION_DAYS: ${CHAT_RETENTION_DAYS:-}
+      CHAT_HISTORY_MESSAGES: ${CHAT_HISTORY_MESSAGES:-}
+      CHAT_READ_API: ${CHAT_READ_API:-}
+      CONN_SAMPLE_INTERVAL: ${CONN_SAMPLE_INTERVAL:-60}
+      # ---- 逐跳探活（运维大屏）----
+      TOPOLOGY_PROBE_ENABLED: ${TOPOLOGY_PROBE_ENABLED:-}
+      TOPOLOGY_PROBE_INTERVAL: ${TOPOLOGY_PROBE_INTERVAL:-10}
+      TOPOLOGY_SIDECAR_URL: ${TOPOLOGY_SIDECAR_URL:-}
+      TOPOLOGY_AGENT_URL: ${TOPOLOGY_AGENT_URL:-}
+      TOPOLOGY_PLATFORM_URL: ${TOPOLOGY_PLATFORM_URL:-}
+      TOPOLOGY_FRONTEND_URL: ${TOPOLOGY_FRONTEND_URL:-}
+    volumes:
+      # 代码：宿主机为准
+      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}:/root/agentic-app
+      # 屏蔽宿主机代码目录里的本地 .env：容器配置只来自 compose 注入（部署根目录 .env 或环境变量）
+      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}/deploy/empty.env:/root/agentic-app/.env:ro
+      # 宿主机模型目录（可选）
+      # - ${MODELS_DIR:-/Users/louisliu/dev/models}:/root/models:ro
+    healthcheck:
+      # 不依赖 curl，用容器内 python 探 /health；start_period 给模型加载留足时间
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os, urllib.request as u;
+          u.urlopen('http://127.0.0.1:' + os.environ.get('APP_PORT', '8001') + '/health', timeout=5)"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 180s
+
+  # ---------- SMART_BOT 侧：pi agent 服务，不对外开端口 ----------
+  smart-bot-agent:
+    <<: *common
+    image: ${SMART_BOT_IMAGE:-smart-bot-agent:latest}
+    container_name: smart-bot-agent
+    hostname: smart-bot-agent
+    working_dir: /workspace/pi
+    command: ["node", "apps/smart-bot-agent/src/main.ts"]
+    expose:
+      - "${SMART_BOT_AGENT_PORT:-8100}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      # 容器内必须监听 0.0.0.0 才能被 agentic-app 通过服务名访问；不要发布到宿主机
+      SMART_BOT_AGENT_HOST: 0.0.0.0
+      SMART_BOT_AGENT_PORT: ${SMART_BOT_AGENT_PORT:-8100}
+      SMART_BOT_AGENT_PATH: ${SMART_BOT_AGENT_PATH:-/agent}
+      # 配置唯一来源：agentic-app 的 GET /internal/smart-bot/config
+      SMART_BOT_AGENT_CONFIG_URL: ${SMART_BOT_AGENT_CONFIG_URL:-http://agentic-app:8001/internal/smart-bot/config}
+      SMART_BOT_AGENT_CONFIG_TOKEN: ${SMART_BOT_CONFIG_TOKEN:-}
+      SMART_BOT_AGENT_CONFIG_POLL_SECONDS: ${SMART_BOT_AGENT_CONFIG_POLL_SECONDS:-30}
+      # 进程级参数：数据目录、会话、MCP 等待、模型上下文窗口
+      SMART_BOT_AGENT_HOME: ${SMART_BOT_AGENT_HOME:-/data/smart-bot}
+      SMART_BOT_AGENT_DIR: ${SMART_BOT_AGENT_DIR:-}
+      SMART_BOT_AGENT_WORKSPACE: ${SMART_BOT_AGENT_WORKSPACE:-}
+      SMART_BOT_AGENT_SESSION_TTL_SECONDS: ${SMART_BOT_AGENT_SESSION_TTL_SECONDS:-1800}
+      SMART_BOT_AGENT_MCP_STARTUP_WAIT_MS: ${SMART_BOT_AGENT_MCP_STARTUP_WAIT_MS:-10000}
+      SMART_BOT_AGENT_MODEL_CONTEXT_WINDOW: ${SMART_BOT_AGENT_MODEL_CONTEXT_WINDOW:-128000}
+      SMART_BOT_AGENT_MODEL_MAX_TOKENS: ${SMART_BOT_AGENT_MODEL_MAX_TOKENS:-16384}
+    volumes:
+      # agentDir、knowledge、skills 和运行时拉取配置都落在这个目录
+      - ${SMART_BOT_DATA_DIR:-/Users/louisliu/dev/AI_projects/agentic-app/deploy/smart-bot-data}:/data/smart-bot
+    depends_on:
+      # 启动后立即拉取配置；agentic-app 未就绪时每 5 秒重试
+      agentic-app:
+        condition: service_started
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          node -e "fetch('http://127.0.0.1:'+(process.env.SMART_BOT_AGENT_PORT||'8100')+'/health')
+          .then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    mem_limit: 2g
+    mem_reservation: 512m
+
+  # ---------- Java 侧：唯一对外入口 ----------
+  mcp-sidecar:
+    <<: *common
+    image: ${MCP_IMAGE:-qingyanjiu/mcp-sidecar:latest}
+    container_name: mcp-sidecar
+    hostname: mcp-sidecar
+    working_dir: /app
+    command: ["sh", "docker-start.sh"]
+    stop_grace_period: 30s
+    ports:
+      # 只绑宿主机回环：由同机 Nginx 反代到 2222，不对局域网/公网直接开放。
+      - "127.0.0.1:${MCP_PORT:-2222}:2222"
+    expose:
+      # 内网 MCP 端口：/mcp/** 专用，不发布到宿主机
+      - "${MCP_INTERNAL_PORT:-2223}"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-server}
+      JAVA_TOOL_OPTIONS: ${JAVA_TOOL_OPTIONS:-}
+      # redis：Boot 3 只认 spring.data.redis.*，配置里的 spring.redis.* 已失效
+      SPRING_DATA_REDIS_HOST: ${REDIS_HOST:-localhost}
+      SPRING_DATA_REDIS_PORT: ${REDIS_PORT:-6379}
+      SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      SPRING_DATA_REDIS_DATABASE: ${REDIS_DATABASE:-10}
+      # 平台 / RAGFlow / 登录凭据
+      MCP_PLATFORM_BASE_URL: ${MCP_PLATFORM_BASE_URL:-}
+      MCP_RAGFLOW_BASE_URL: ${MCP_RAGFLOW_BASE_URL:-}
+      MCP_RAGFLOW_API_KEY: ${MCP_RAGFLOW_API_KEY:-}
+      # 内网 MCP 监听地址：容器内必须是 0.0.0.0；2223 不发布到宿主机
+      MCP_INTERNAL_ADDRESS: ${MCP_INTERNAL_ADDRESS:-0.0.0.0}
+      # /mcp/** 应用层鉴权 key（SEC-08）；留空时所有 MCP 请求返回 401
+      MCP_API_KEY: ${MCP_API_KEY:-}
+      LLM_AUTH_URL: ${LLM_AUTH_URL:-}
+      # /admin/api/** 反向代理用的服务令牌，必须与 agent 侧的 ADMIN_API_TOKEN 一致
+      ADMIN_API_TOKEN: ${ADMIN_API_TOKEN:-}
+      PLATFORM_LOGIN_USERNAME: ${PLATFORM_LOGIN_USERNAME:-}
+      PLATFORM_LOGIN_PASSWORD: ${PLATFORM_LOGIN_PASSWORD:-}
+      PLATFORM_LOGIN_TYPE: ${PLATFORM_LOGIN_TYPE:-1}
+      PLATFORM_CAPTCHA_ID: ${PLATFORM_CAPTCHA_ID:-}
+      PLATFORM_CAPTCHA_CODE: ${PLATFORM_CAPTCHA_CODE:-}
+      PLATFORM_ALLOW_PLAINTEXT_LOGIN: ${PLATFORM_ALLOW_PLAINTEXT_LOGIN:-false}
+      # 数据库 / SSL / Kafka
+      SPRING_DATASOURCE_URL: ${DB_URL:-}
+      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:-}
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:-}
+      SSL_KEY_STORE: ${SSL_KEY_STORE:-}
+      SSL_KEY_PASSWORD: ${SSL_KEY_PASSWORD:-}
+      KAFKA_BOOTSTRAP_SERVERS: ${KAFKA_BOOTSTRAP_SERVERS:-}
+      # 前端页面 Origin 白名单（SEC-10）
+      SECURITY_ALLOWED_ORIGINS: ${SECURITY_ALLOWED_ORIGINS:-}
+      # 上游 python 服务地址：镜像里默认 127.0.0.1:8001，改成同网络服务名
+      SPRING_APPLICATION_JSON: >-
+        {"mcp":{"internal-port":${MCP_INTERNAL_PORT:-2223}},"llm":{"adminApiBase":"http://agentic-app:${APP_PORT:-8001}","wsPath":{"chat":"ws://agentic-app:${APP_PORT:-8001}/chat/%s/%s","gen_doc":"ws://agentic-app:${APP_PORT:-8001}/gen_doc/%s/%s"}}}
+    volumes:
+      # jar 和配置放同一个目录：宿主机 mcp-sidecar/deploy 整体挂到 /app
+      - ${MCP_CODE_DIR:-/Users/louisliu/dev/AI_projects/mcp-sidecar}/deploy:/app
+    depends_on:
+      # app 启动慢（模型加载），这里只等它开始跑，不等 healthy
+      agentic-app:
+        condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:9970/actuator/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 120s
+    mem_limit: 2g
+    mem_reservation: 1g
+
+  # 只保活的 app 调试容器，不进默认 up 流程：
+  #   docker compose --profile debug up -d agentic-shell
+  #   docker compose exec agentic-shell bash
+  agentic-shell:
+    <<: *common
+    profiles: ["debug"]
+    image: ${AGENTIC_IMAGE:-qingyanjiu/langchain:slim}
+    container_name: agentic-app-shell
+    working_dir: /root/agentic-app
+    entrypoint: ["/bin/bash", "-lc", "sleep infinity"]
+    volumes:
+      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}:/root/agentic-app
+
+  # 可选：自包含 redis（默认不启动，--profile redis 才起，配合 REDIS_HOST=redis）
+  redis:
+    profiles: ["redis"]
+    image: ${REDIS_IMAGE:-redis:6-alpine}
+    container_name: mcp-sidecar-redis
+    restart: ${RESTART_POLICY:-unless-stopped}
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    networks:
+      - ai-agenic-network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  # 名字固定，兼容 sidecar 旧 compose 和其他容器按服务名接入
+  ai-agenic-network:
+    name: ai-agenic-network
+
+volumes:
+  redis-data:

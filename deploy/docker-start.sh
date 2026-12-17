@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # agentic-app 容器启动脚本
 #
-# 由 docker-compose.yml 的 entrypoint 调用，容器每次启动都会执行它。
+# 由 deploy/docker-compose.yml 的 entrypoint 调用，容器每次启动都会执行它。
 # 脚本随代码目录挂载进容器，改完执行 `docker compose restart` 即生效，不需要重建镜像。
 #
 # 可用环境变量：

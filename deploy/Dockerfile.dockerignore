@@ -1,0 +1,24 @@
+# agentic-app 镜像构建排除项（deploy/Dockerfile 专用）
+.git
+.gitignore
+.env
+.env.*
+.venv
+venv
+__pycache__
+*.pyc
+*.pyo
+*.log
+.pytest_cache
+.ruff_cache
+.idea
+.vscode
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+memory_store.json
+reports
+exports
+uploads
+deploy/smart-bot-data

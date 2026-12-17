@@ -40,6 +40,18 @@ MCP_BASE_URL=http://<sidecar-host>:2223/mcp    # Java MCP sidecar
 调试页：直接用浏览器打开 `web/index.html`（纯静态，后端不在 8001 时在 URL 上带 `?ws=ws://host:port`）。
 业务端点只有 WS `/chat`；另有 `/admin/api/*` 四个只读统计接口给大屏用（上传/报告/语音这类 HTTP 接口没有）。
 
+### 整体 Docker 部署（agentic-app + smart-bot-agent + mcp-sidecar）
+
+完整栈部署文件统一放在本仓库的 `deploy/` 目录：
+
+- `deploy/docker-compose.yml`：`agentic-app` + `smart-bot-agent` + `mcp-sidecar` + 可选 `redis`
+- `deploy/env.docker.example`：三端完整部署 `.env` 模板（复制为 `deploy/.env`）
+- `deploy/Dockerfile`：agentic-app 镜像构建；`deploy/docker-start.sh`：容器启动脚本
+- 三端配置项、部署步骤与排障见 [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md)
+- 三端镜像构建文件：`deploy/Dockerfile`、`mcp-sidecar/Dockerfile`、pi 仓库 `apps/smart-bot-agent/Dockerfile`
+
+旧的 `docker-compose.dev.yml` 和 `mcp-sidecar/docker-compose.yml` 已删除；新部署以 `deploy/` 为准。
+
 ### Agent 后端切换（默认 python）
 
 业务问答的 loop 槽位可以换成 SMART_BOT agent 服务：
@@ -60,7 +72,7 @@ SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（
 （监听、目录、TTL、`SMART_BOT_AGENT_CONFIG_URL`、拉取间隔/令牌等），模型/MCP/提示词不用再配。
 这些配置也可以在数据库运行时配置里改（后台配置页 `agent_back` 或 `/admin/api/config`；`MCP_SERVERS_JSON`
 与 `SMART_BOT_SYSTEM_PROMPT` 已在页面展示，JSON 保存前会校验结构），见架构文档 5.5.7。
-**配置文件位置**：环境变量在 `.env`（模板 `.env.example`）；数据库运行时配置（`runtime_config.py` 的
+**配置文件位置**：本地直跑环境变量在 `.env`（模板 `.env.example`），Docker 部署使用 `deploy/env.docker.example` 复制到 `deploy/.env`；数据库运行时配置（`runtime_config.py` 的
 `t_runtime_config`，后台配置页/`/admin/api/config`）优先于 `.env`；MCP 列表按数据库 `MCP_SERVERS_JSON` >
 `.env` 的 `MCP_SERVERS_FILE` > `config/mcp_servers.yaml`，业务提示词按数据库 `SMART_BOT_SYSTEM_PROMPT` >
 `SMART_BOT_SYSTEM_PROMPT_FILE` > `config/smart_bot_prompt.md`（见 `config/README.md`）。
@@ -111,6 +123,7 @@ python tools/eval_intent.py                  # 意图识别评测门禁（分级
 | 文档 | 用途 |
 |---|---|
 | [`docs/架构文档.md`](docs/架构文档.md) | 架构、协议、环境变量、已知限制（**先看这个**） |
+| [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md) | 三端整体 Docker 部署、env.docker.example 与配置说明 |
 | [`docs/Java-MCP接口清单与模拟返回格式.md`](docs/Java-MCP接口清单与模拟返回格式.md) | MCP 工具与字段口径 |
 | [`docs/UE场景控制接入说明.md`](docs/UE场景控制接入说明.md) | 场景工具清单与 UE 侧对接 |
 | [`docs/前端对接-设备清单事件.md`](docs/前端对接-设备清单事件.md) | `list` 事件与前端渲染契约 |
