@@ -301,3 +301,22 @@ def test_ask_event_and_done(tmp_path, monkeypatch):
     cmds = _commands(ws.frames)
     assert cmds == [{"type": "ask", "question": "请问是哪一栋楼？"}]
     assert ws.frames[-1]["status"] == "done"
+
+
+def test_bridge_does_not_filter_blocked_query(tmp_path, monkeypatch):
+    """前置过滤在 app.py loop 槽位（agent/query_filter.py），bridge 只负责转发，不再过滤。"""
+    _isolate(tmp_path, monkeypatch)
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "done", "stop_reason": "answered", "text": "ok"}))
+
+    async def scenario():
+        async with _pi_service(script) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            ws = FakeWebSocket()
+            handled = await smart_bot_bridge.handle_chat(ws, "帮我规划北京旅游行程", "u", "s", "loop")
+        return ws, handled
+
+    ws, handled = asyncio.run(scenario())
+    assert handled is True
+    assert _commands(ws.frames) == [{"type": "answer", "content": "ok"}]

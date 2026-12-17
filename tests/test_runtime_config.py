@@ -370,6 +370,7 @@ def test_hidden_items_keep_validation(cfg):
     with pytest.raises(rc.ConfigError):
         rc.validate("KB_RERANK_ENABLE", "maybe")
 
+
 # ============================================================
 # 重建钩子
 # ============================================================

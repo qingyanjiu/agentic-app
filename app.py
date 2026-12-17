@@ -1021,6 +1021,32 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
                     ):
                         from agent.backend import is_smart_bot_backend
                         from agent.loop.ws_flow import await_turn_with_stop
+                        from agent.query_filter import BLOCK_REPLY, match_blocked_query
+
+                        # loop 槽位统一前置过滤（规则/回复写在 agent/query_filter.py）：
+                        # python L1/L2 与 smart-bot 共用；命中直接返回文字，未命中再按后端分流。
+                        matched_rule = match_blocked_query(query)
+                        if matched_rule is not None:
+                            reply = BLOCK_REPLY
+                            logging.info(
+                                f"[query-filter] 前置过滤命中，直接返回 -- "
+                                f"user={user_id} session={session_id} "
+                                f"rule={matched_rule!r} query={query!r}"
+                            )
+                            await safe_send_message(
+                                websocket,
+                                {"event": "custom", "data": {"type": "answer", "content": reply}},
+                            )
+                            await safe_send_message(
+                                websocket,
+                                {
+                                    "status": "done",
+                                    "level": "filter",
+                                    "backend": "filter",
+                                    "filtered": True,
+                                },
+                            )
+                            continue
 
                         # 本轮放任务里跑，主循环趁机继续收消息 →
                         # 用户点"停止"能立刻置 cancel，不用等这一轮跑完

@@ -289,7 +289,6 @@ SPECS: tuple[Spec, ...] = (
         note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md；下一次拉取生效",
         multiline=True,
     ),
-
     # ---------- 五之三、业务 MCP 配置 ----------
     Spec(
         "MCP_BASE_URL", "MCP 服务地址", "MCP 配置", "text",
@@ -478,7 +477,6 @@ def _validate_json(name: str, text: str) -> str:
     if name == "MCP_SERVERS_JSON":
         _validate_mcp_servers_json(name, value)
     return text
-
 
 def _validate_mcp_servers_json(name: str, value: dict[str, Any]) -> None:
     """校验 MCP_SERVERS_JSON 与 config/mcp_servers.yaml 同结构（HTTP 或 stdio）。"""

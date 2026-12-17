@@ -99,6 +99,14 @@ mcp_servers:
 - 修改后，smart-bot-agent 在下一次配置拉取（默认 ≤30 秒）生效
 - 当前模板已写明：非园区问题（如旅游规划、常识查询）可用搜索工具查询公开信息；园区业务数据仍必须走园区 MCP。业务范围、拒答口径等约束需要直接写在提示词里，模型不会自动从工具列表推断出明确的拒答规则
 
+## loop 槽位统一前置过滤
+
+在 `app.py` 的 loop 槽位后端分流之前执行（`agent/query_filter.py`），python L1/L2 与 smart-bot 共用同一道确定性准入；规则和固定回复直接写在代码里（`BLOCK_RULES` / `BLOCK_REPLY`），不读运行时配置或环境变量。当前代码内置旅游/行程规划、编程/写代码等规则；需要新增或收紧规则时直接改 `agent/query_filter.py`。
+
+命中后的行为：直接发 `answer` + `done`（`filtered: true`），**不调用模型/MCP、不连接 smart-bot-agent、不写入对话历史**；未命中的问题才按 `AGENT_BACKEND` 分流到 python L1/L2 或 smart-bot agent 服务。
+
+语义层面的业务范围/超范围拒答由 LLM 按系统提示词理解并拒答：smart-bot 写在 `config/smart_bot_prompt.md`（或数据库 `SMART_BOT_SYSTEM_PROMPT`），不在本模块额外调用一次 LLM 分类。
+
 ## 本地覆盖示例
 
 不想直接改仓库里的模板时，复制一份本地文件并在 `.env` 中指定路径（`*.local.*` 已被 `.gitignore` 忽略）：

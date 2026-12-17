@@ -67,7 +67,9 @@ SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（
 `AGENT_BACKEND` / `SMART_BOT_AGENT_URL` 在后台运行时配置（`/admin/api/config`）里也能改，下一轮生效；
 模型/MCP/提示词改动在 agent 下一次拉取（默认 ≤30 秒）后生效。只影响业务问答，`mode=kb`、场景控制、
 历史落盘、埋点与运营后台不变。**`smart-bot` 后端不经过本仓库的意图分类 / L1 预路由 / 槽位抽取 /
-13 域工具**：业务范围与超范围拒答来自下发的系统提示词，不是 Python 过滤；场景 `/mcp/scene` 与
+13 域工具**；在 loop 槽位分流前统一执行前置过滤（`agent/query_filter.py`，规则与固定回复写在代码里，
+python 与 smart-bot 共用；命中直接返回固定话术、不调用 agent、不落历史），未命中的语义范围/超范围拒答
+由系统提示词约束（smart-bot 写在 `config/smart_bot_prompt.md`）；场景 `/mcp/scene` 与
 知识库直连仍在本仓库。能力对照、配置说明和限制见 `docs/架构文档.md` 5.5（重点 5.5.2、5.5.6）。
 
 ## 目录速览
