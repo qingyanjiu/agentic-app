@@ -340,7 +340,7 @@ sidecar 返回文本里“回复用户时不要说已完成”这类内部提示
    `business/scene/matched/route`；场景分不够或业务分更高时会维持业务查询；
 2. 业务问法被误判成场景 → 检查 `is_business_query` 是否覆盖了该数据词/问句，
    或补充业务域语料；反向误判则收紧 `_SCENE_STRONG_CUES` / `_SCENE_VIEW_CUES`；
-3. `场景服务未配置或不可用` → `mcp_server_config.yaml` 的 `scene.url` 为空或 sidecar 没起
+3. `场景服务未配置或不可用` → `config/mcp_servers.yaml` 的 `scene.url` 为空或 sidecar 没起
    （未配置时自动识别会自动关闭）；
 4. 有 `[SCENE MCP CALL]` 但 `x_session_id=None` → 聊天 payload 没带会话 id，sidecar 会走单会话兜底（多页面时会推错页面）；
 5. 回答“已下发”但场景没动 → 看 sidecar 与场景页日志；动作可能被破坏性开关拦截，或场景页 WS 已断开。
@@ -349,7 +349,7 @@ sidecar 返回文本里“回复用户时不要说已完成”这类内部提示
 
 ## 7. 配置与部署
 
-`mcp_client/mcp_server_config.yaml`：
+`config/mcp_servers.yaml`（或 `.env` 的 `MCP_SERVERS_FILE` 指定文件）：
 
 ```yaml
 scene:

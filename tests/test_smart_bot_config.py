@@ -21,6 +21,8 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setenv("MCP_API_KEY", "test-mcp-key")
     monkeypatch.setenv("MCP_CALL_TIMEOUT", "15")
     monkeypatch.delenv("SMART_BOT_MCP_SERVERS", raising=False)
+    monkeypatch.delenv("MCP_SERVERS_JSON", raising=False)
+    monkeypatch.delenv("MCP_SERVERS_FILE", raising=False)
     prompt = tmp_path / "prompt.md"
     prompt.write_text("你是测试助手。", encoding="utf-8")
     monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(prompt))
@@ -54,8 +56,17 @@ def test_mcp_servers_exclude_direct_client_scene_and_knowledge(monkeypatch, tmp_
     assert "knowledge" not in servers
     assert "local" in servers
     assert "devicequery" in servers
+    assert servers["search"] == {
+        "command": "uvx",
+        "args": ["free-search-mcp"],
+        "env": {},
+        "timeout": 15.0,
+    }
     for entry in servers.values():
-        assert entry["url"].startswith("http://127.0.0.1:2223/mcp/")
+        url = entry.get("url")
+        if not url:
+            continue
+        assert url.startswith("http://127.0.0.1:2223/mcp/")
         assert entry["headers"]["Authorization"] == "Bearer test-mcp-key"
 
 
@@ -102,7 +113,7 @@ def test_rejects_missing_or_empty_system_prompt_file(monkeypatch, tmp_path):
 
 
 def test_default_prompt_file_exists():
-    """默认提示词（agent/smart_bot_prompt.md）随仓库提供，可直接使用。"""
+    """默认提示词（config/smart_bot_prompt.md）随仓库提供，可直接使用。"""
     assert os.path.isfile(cfg.DEFAULT_SYSTEM_PROMPT_FILE)
 
 
@@ -142,3 +153,48 @@ def test_mcp_servers_json_drives_smart_bot_config(monkeypatch, tmp_path):
     assert list(servers) == ["local"]
     assert servers["local"]["url"] == "http://127.0.0.1:2223/mcp/personStatus"
     assert servers["local"]["headers"]["Authorization"] == "Bearer test-mcp-key"
+
+
+def test_mcp_servers_file_env_selects_file(monkeypatch, tmp_path):
+    """MCP_SERVERS_FILE 指向本地 yaml 时，smart-bot 配置读该文件。"""
+    _isolate(monkeypatch, tmp_path)
+    custom = tmp_path / "mcp.yaml"
+    custom.write_text(
+        "mcp_servers:\n  custom:\n    url: /custom\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MCP_SERVERS_FILE", str(custom))
+
+    servers = cfg.build_agent_config()["mcp_servers"]
+
+    assert list(servers) == ["custom"]
+    assert servers["custom"]["url"] == "http://127.0.0.1:2223/mcp/custom"
+
+
+def test_stdio_mcp_server_is_passed_to_smart_bot(monkeypatch, tmp_path):
+    """stdio MCP（command/args/env）原样生成给 smart-bot，不要求 url。"""
+    _isolate(monkeypatch, tmp_path)
+    custom = tmp_path / "mcp.yaml"
+    custom.write_text(
+        "mcp_servers:\n"
+        "  search:\n"
+        "    transport: stdio\n"
+        "    command: uvx\n"
+        "    args:\n"
+        "      - free-search-mcp\n"
+        "    env:\n"
+        "      FOO: bar\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MCP_SERVERS_FILE", str(custom))
+
+    servers = cfg.build_agent_config()["mcp_servers"]
+
+    assert servers == {
+        "search": {
+            "command": "uvx",
+            "args": ["free-search-mcp"],
+            "env": {"FOO": "bar"},
+            "timeout": 15.0,
+        }
+    }

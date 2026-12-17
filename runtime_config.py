@@ -39,6 +39,7 @@
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
 from dataclasses import dataclass
@@ -69,7 +70,7 @@ class Spec:
     name: str
     label: str
     group: str
-    kind: str                      # text | int | float | bool | enum | secret
+    kind: str                      # text | json | int | float | bool | enum | secret
     desc: str = ""
     unit: str = ""
     default: str = ""
@@ -81,6 +82,8 @@ class Spec:
     reload: str = RELOAD_NONE
     # 页面上的额外提醒（例如「留空 = 关闭该通道」）
     note: str = ""
+    # 文本类是否用多行文本域展示（提示词、长 JSON 等）
+    multiline: bool = False
 
     # 不在页面上展示，但仍留在白名单里（可通过环境变量 / 接口修改）。
     # 用于"后台先留着、页面先不放"的参数，避免为了隐藏几项就删注册表。
@@ -283,22 +286,22 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "SMART_BOT_SYSTEM_PROMPT", "业务提示词", "Agent 后端", "text",
         desc="smart-bot 的业务口径系统提示词文本；优先于 SMART_BOT_SYSTEM_PROMPT_FILE",
-        note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 agent/smart_bot_prompt.md；下一次拉取生效；配置页面后续再补",
-        hidden=True,
+        note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md；下一次拉取生效",
+        multiline=True,
     ),
 
     # ---------- 五之三、业务 MCP 配置 ----------
     Spec(
         "MCP_BASE_URL", "MCP 服务地址", "MCP 配置", "text",
-        desc="sidecar 的 MCP base 地址；覆盖 mcp_server_config.yaml 的 mcp_base_url",
+        desc="sidecar 的 MCP base 地址；覆盖 MCP 配置文件的 mcp_base_url",
         note="python 直连、场景/知识库与 smart-bot 拉取都用它；改完新会话/下一次拉取生效",
         effect=NEW_SESSION,
     ),
     Spec(
-        "MCP_SERVERS_JSON", "MCP 服务列表（JSON）", "MCP 配置", "text",
-        desc="mcp_server_config.yaml 的等价 JSON：{\"mcp_base_url\":\"...\",\"mcp_servers\":{name:{url,headers,direct_client}}}",
-        note="留空 = 用 mcp_client/mcp_server_config.yaml；改动后新会话/下一次拉取生效；配置页面后续再补",
-        effect=NEW_SESSION, hidden=True,
+        "MCP_SERVERS_JSON", "MCP 服务列表（JSON）", "MCP 配置", "json",
+        desc="MCP 配置文件（config/mcp_servers.yaml）的等价 JSON：顶层 mcp_base_url + mcp_servers（name: {transport,url,headers,direct_client,command,args,env}）",
+        note="优先于 MCP_SERVERS_FILE / config/mcp_servers.yaml；留空回落文件；支持 HTTP 与 stdio（不支持 sse，见 config/README.md）",
+        effect=NEW_SESSION,
     ),
     Spec(
         "SMART_BOT_MCP_SERVERS", "smart-bot MCP 白名单", "MCP 配置", "text",
@@ -428,6 +431,9 @@ def validate(name: str, value: str) -> str:
     if text == "":
         return ""
 
+    if spec.kind == "json":
+        return _validate_json(name, text)
+
     if spec.kind == "int":
         try:
             number = int(float(text))
@@ -459,6 +465,59 @@ def validate(name: str, value: str) -> str:
         return text
 
     return text
+
+
+def _validate_json(name: str, text: str) -> str:
+    """JSON 类配置先保证是合法对象，再校验已知配置项的结构。"""
+    try:
+        value = json.loads(text)
+    except ValueError as exc:
+        raise ConfigError(name, f"不是合法 JSON：{exc}") from None
+    if not isinstance(value, dict):
+        raise ConfigError(name, "必须是 JSON 对象")
+    if name == "MCP_SERVERS_JSON":
+        _validate_mcp_servers_json(name, value)
+    return text
+
+
+def _validate_mcp_servers_json(name: str, value: dict[str, Any]) -> None:
+    """校验 MCP_SERVERS_JSON 与 config/mcp_servers.yaml 同结构（HTTP 或 stdio）。"""
+    base = value.get("mcp_base_url")
+    if base is not None and not isinstance(base, str):
+        raise ConfigError(name, "mcp_base_url 必须是字符串")
+    servers = value.get("mcp_servers")
+    if servers is None:
+        return
+    if not isinstance(servers, dict):
+        raise ConfigError(name, "mcp_servers 必须是对象")
+    for server_name, server in servers.items():
+        if not isinstance(server, dict):
+            raise ConfigError(name, f"mcp_servers.{server_name} 必须是对象")
+        url = server.get("url")
+        if url is not None and (not isinstance(url, str) or not url.strip()):
+            raise ConfigError(name, f"mcp_servers.{server_name}.url 必须是非空字符串")
+        command = server.get("command")
+        if command is not None and (not isinstance(command, str) or not command.strip()):
+            raise ConfigError(name, f"mcp_servers.{server_name}.command 必须是非空字符串")
+        if url is not None and command is not None:
+            raise ConfigError(name, f"mcp_servers.{server_name} 不能同时配置 url 和 command")
+        args = server.get("args")
+        if args is not None and (not isinstance(args, list) or any(not isinstance(item, str) for item in args)):
+            raise ConfigError(name, f"mcp_servers.{server_name}.args 必须是字符串数组")
+        env = server.get("env")
+        if env is not None and (
+            not isinstance(env, dict)
+            or any(not isinstance(key, str) or not isinstance(item, str) for key, item in env.items())
+        ):
+            raise ConfigError(name, f"mcp_servers.{server_name}.env 必须是字符串键值对象")
+        headers = server.get("headers")
+        if headers is not None:
+            if not isinstance(headers, dict):
+                raise ConfigError(name, f"mcp_servers.{server_name}.headers 必须是对象")
+            if any(not isinstance(k, str) or not isinstance(v, str) for k, v in headers.items()):
+                raise ConfigError(name, f"mcp_servers.{server_name}.headers 的键和值必须是字符串")
+        if "direct_client" in server and not isinstance(server["direct_client"], bool):
+            raise ConfigError(name, f"mcp_servers.{server_name}.direct_client 必须是布尔值")
 
 
 def _check_range(spec: Spec, number: float) -> None:
@@ -661,6 +720,7 @@ def snapshot() -> list[dict[str, Any]]:
             "desc": spec.desc,
             "unit": spec.unit,
             "note": spec.note,
+            "multiline": spec.multiline,
             "min": spec.min,
             "max": spec.max,
             "step": spec.step,

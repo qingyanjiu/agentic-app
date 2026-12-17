@@ -154,6 +154,28 @@ def test_validate_enum_accepts_only_options():
         rc.validate("AGENT_MODE", "turbo")
 
 
+def test_validate_mcp_servers_json():
+    valid = '{"mcp_base_url":"http://x/mcp","mcp_servers":{"local":{"url":"/personStatus","headers":{"X-A":"1"},"direct_client":false}}}'
+    assert rc.validate("MCP_SERVERS_JSON", valid) == valid
+    valid_stdio = '{"mcp_servers":{"search":{"command":"uvx","args":["free-search-mcp"],"env":{"FOO":"bar"}}}}'
+    assert rc.validate("MCP_SERVERS_JSON", valid_stdio) == valid_stdio
+    for bad in (
+        "{not json",
+        "[]",
+        '{"mcp_servers":[]}',
+        '{"mcp_servers":{"local":{"url":""}}}',
+        '{"mcp_servers":{"local":{"direct_client":"yes"}}}',
+        '{"mcp_servers":{"search":{"command":""}}}',
+        '{"mcp_servers":{"search":{"command":"uvx","args":"free-search-mcp"}}}',
+        '{"mcp_servers":{"search":{"command":"uvx","args":[1]}}}',
+        '{"mcp_servers":{"search":{"command":"uvx","env":{"FOO":1}}}}',
+        '{"mcp_servers":{"search":{"url":"https://x/mcp","command":"uvx"}}}',
+    ):
+        with pytest.raises(rc.ConfigError) as exc:
+            rc.validate("MCP_SERVERS_JSON", bad)
+        assert exc.value.name == "MCP_SERVERS_JSON"
+
+
 def test_validate_empty_is_always_legal():
     """空串是有语义的值：清除覆盖、关闭通道、不传该参数。"""
     for name in ("KB_TOP_K", "KB_SCORE_THRESHOLD", "LLM_API_KEY", "AGENT_MODE"):
@@ -374,14 +396,23 @@ def test_mcp_and_prompt_db_specs():
     """MCP 列表/地址/白名单与 smart-bot 提示词也走数据库运行时配置。"""
     assert rc._SPEC_BY_NAME["MCP_BASE_URL"].kind == "text"
     assert rc._SPEC_BY_NAME["MCP_BASE_URL"].group == "MCP 配置"
-    assert rc._SPEC_BY_NAME["MCP_SERVERS_JSON"].kind == "text"
-    assert rc._SPEC_BY_NAME["MCP_SERVERS_JSON"].hidden is True
+    servers_json = rc._SPEC_BY_NAME["MCP_SERVERS_JSON"]
+    assert servers_json.kind == "json"
+    assert servers_json.hidden is False
     assert rc._SPEC_BY_NAME["SMART_BOT_MCP_SERVERS"].kind == "text"
     assert rc._SPEC_BY_NAME["SMART_BOT_MCP_SERVERS"].hidden is False
     prompt = rc._SPEC_BY_NAME["SMART_BOT_SYSTEM_PROMPT"]
     assert prompt.kind == "text"
     assert prompt.group == "Agent 后端"
-    assert prompt.hidden is True
+    assert prompt.hidden is False
+    assert prompt.multiline is True
+
+
+def test_mcp_and_prompt_visible_in_snapshot(cfg):
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["MCP_SERVERS_JSON"]["type"] == "json"
+    assert items["MCP_SERVERS_JSON"]["multiline"] is False
+    assert items["SMART_BOT_SYSTEM_PROMPT"]["multiline"] is True
 
 
 def test_run_reload_hooks_calls_registered_hook(cfg):

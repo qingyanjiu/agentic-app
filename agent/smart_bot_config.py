@@ -1,34 +1,37 @@
-"""SMART_BOT agent 后端的唯一配置源：从本仓库的模型 / MCP / 提示词配置生成 `config` 帧。
+"""SMART_BOT agent 后端的唯一配置源：从本仓库的模型 / MCP / 提示词配置生成拉取接口响应。
 
-`agent/smart_bot_bridge.py` 每轮连接 agent 服务后先下发 `config` 帧，再发 `turn` 帧，
-所以切换 `AGENT_BACKEND=smart-bot` 时不需要再在 pi 仓库单独配置模型、MCP 或提示词。
+`agent/smart_bot_config_api.py` 的 `GET /internal/smart-bot/config` 返回这里组装的内容，
+smart-bot-agent 启动时立即拉取、之后定期轮询；切换 `AGENT_BACKEND=smart-bot` 时不需要再在
+pi 仓库单独配置模型、MCP 或提示词。配置来源优先级：数据库运行时配置 > `.env` 指定的本地文件
+路径 > `config/` 默认模板。
 
 ## 生成内容
 
 - `llm`：模型配置（`build_model_config()`，与 python 后端同一份 `LLM_*`）。
   smart-bot-agent 只实现 OpenAI 兼容接口，`LLM_TYPE` 必须是 `openai`。
-- `mcp_servers`：`mcp_client/mcp_server_config.yaml`（或运行时配置 `MCP_SERVERS_JSON`）里的业务 MCP
-  server（解析为完整 URL，带 `Authorization: Bearer <MCP_API_KEY>` 请求头，`timeout` 取
-  `MCP_CALL_TIMEOUT`）。跳过 `direct_client: true` 的条目（场景 / 知识库由本仓库自己直连）；
-  可用运行时配置 `SMART_BOT_MCP_SERVERS=name1,name2` 只暴露部分 server，留空 = 全部业务 server。
+- `mcp_servers`：运行时配置 `MCP_SERVERS_JSON` 优先；为空时读 `MCP_SERVERS_FILE` 指定的 yaml
+  （相对项目根解析；默认 `config/mcp_servers.yaml`）里的业务 MCP server。HTTP 条目解析为完整 URL，
+  带 `Authorization: Bearer <MCP_API_KEY>` 请求头；stdio 条目透传 `command` / `args` / `env`。两者
+  `timeout` 都取 `MCP_CALL_TIMEOUT`。跳过 `direct_client: true` 的条目（场景 / 知识库由本仓库自己
+  直连）；可用运行时配置 `SMART_BOT_MCP_SERVERS=name1,name2` 只暴露部分 server，留空 = 全部业务 server。
 - `system_prompt`：业务口径提示词，优先取运行时配置 `SMART_BOT_SYSTEM_PROMPT` 文本；为空再读
-  `SMART_BOT_SYSTEM_PROMPT_FILE`（相对项目根解析）或默认 `agent/smart_bot_prompt.md`。
+  `SMART_BOT_SYSTEM_PROMPT_FILE`（相对项目根解析）或默认 `config/smart_bot_prompt.md`。
 
 返回内容带密钥（模型 api_key、MCP Authorization），由 agent 服务通过 `GET /internal/smart-bot/config`
 定期拉取；agent 服务不落明文到 models.json / mcp.json（用环境变量引用）。
 """
+
 from __future__ import annotations
 
 import os
 from typing import Any
 
 import runtime_config
-from mcp_client.mcp_config import load_servers
+from mcp_client.mcp_config import load_servers, servers_file_path
 from models.llm import build_model_config
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-MCP_CONFIG_PATH = os.path.join(PROJECT_ROOT, "mcp_client", "mcp_server_config.yaml")
-DEFAULT_SYSTEM_PROMPT_FILE = os.path.join(PROJECT_ROOT, "agent", "smart_bot_prompt.md")
+DEFAULT_SYSTEM_PROMPT_FILE = os.path.join(PROJECT_ROOT, "config", "smart_bot_prompt.md")
 
 # 可选：只把这些 MCP server 暴露给 smart-bot（逗号分隔）；留空 = 全部非 direct_client server
 MCP_SERVERS_ENV = "SMART_BOT_MCP_SERVERS"
@@ -40,7 +43,7 @@ class SmartBotConfigError(ValueError):
 
 
 def build_agent_config() -> dict[str, Any]:
-    """组装下发给 smart-bot-agent 的 `config` 帧内容；失败抛 SmartBotConfigError。"""
+    """组装拉取接口返回的配置内容；失败抛 SmartBotConfigError。"""
     model = build_model_config()
     if model["type"] != "openai":
         raise SmartBotConfigError(
@@ -67,11 +70,12 @@ def build_agent_config() -> dict[str, Any]:
 
 
 def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:
-    """把本仓库的 mcp_server_config.yaml 转成 smart-bot 需要的完整 URL + headers 结构。"""
+    """把 MCP 配置文件转成 smart-bot 需要的 HTTP url 或 stdio command 结构。"""
+    mcp_path = servers_file_path()
     try:
-        configured = load_servers(MCP_CONFIG_PATH)
+        configured = load_servers(mcp_path)
     except Exception as exc:  # yaml / MCP_SERVERS_JSON 缺失、语法错或字段非法
-        raise SmartBotConfigError(f"读取 MCP 配置失败（{MCP_CONFIG_PATH} / MCP_SERVERS_JSON）: {exc}") from exc
+        raise SmartBotConfigError(f"读取 MCP 配置失败（{mcp_path} / MCP_SERVERS_JSON）: {exc}") from exc
 
     selected_raw = (runtime_config.get(MCP_SERVERS_ENV) or "").strip()
     selected = {item.strip() for item in selected_raw.split(",") if item.strip()} if selected_raw else None
@@ -79,7 +83,7 @@ def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:
         unknown = sorted(selected - set(configured))
         if unknown:
             raise SmartBotConfigError(
-                f"{MCP_SERVERS_ENV} 中的 server 不在 mcp_server_config.yaml 里: {', '.join(unknown)}"
+                f"{MCP_SERVERS_ENV} 中的 server 不在 MCP 配置文件（{mcp_path}）里: {', '.join(unknown)}"
             )
 
     servers: dict[str, dict[str, Any]] = {}
@@ -89,18 +93,45 @@ def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:
         if selected is not None and name not in selected:
             continue
         url = str(entry.get("url") or "").strip()
-        if not url:
+        command = str(entry.get("command") or "").strip()
+        if url and command:
+            raise SmartBotConfigError(f"MCP server {name!r} 不能同时配置 url 和 command")
+        if url:
+            if not url.lower().startswith(("http://", "https://")):
+                raise SmartBotConfigError(
+                    f"MCP server {name!r} 缺少完整地址，请配置 MCP_BASE_URL 或写成完整 http(s) URL"
+                )
+            headers = {
+                str(key): str(value)
+                for key, value in (entry.get("headers") or {}).items()
+                if str(key).strip()
+            }
+            servers[str(name)] = {"url": url, "headers": headers, "timeout": timeout}
             continue
-        if not url.lower().startswith(("http://", "https://")):
-            raise SmartBotConfigError(
-                f"MCP server {name!r} 缺少完整地址，请配置 MCP_BASE_URL 或写成完整 http(s) URL"
-            )
-        headers = {
-            str(key): str(value)
-            for key, value in (entry.get("headers") or {}).items()
-            if str(key).strip()
+        if not command:
+            continue
+        args_raw = entry.get("args")
+        if args_raw is None:
+            args: list[str] = []
+        elif isinstance(args_raw, list) and all(isinstance(item, str) for item in args_raw):
+            args = list(args_raw)
+        else:
+            raise SmartBotConfigError(f"MCP server {name!r} 的 args 必须是字符串数组")
+        env_raw = entry.get("env")
+        if env_raw is None:
+            env: dict[str, str] = {}
+        elif isinstance(env_raw, dict) and all(
+            isinstance(key, str) and isinstance(value, str) for key, value in env_raw.items()
+        ):
+            env = {key: value for key, value in env_raw.items() if key.strip()}
+        else:
+            raise SmartBotConfigError(f"MCP server {name!r} 的 env 必须是字符串键值对象")
+        servers[str(name)] = {
+            "command": command,
+            "args": args,
+            "env": env,
+            "timeout": timeout,
         }
-        servers[str(name)] = {"url": url, "headers": headers, "timeout": timeout}
     return servers
 
 

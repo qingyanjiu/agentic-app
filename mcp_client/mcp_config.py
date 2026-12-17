@@ -19,6 +19,11 @@ ENV_BASE_URL = "MCP_BASE_URL"
 # /mcp/** 应用层鉴权（sidecar SEC-08）：缺失时 sidecar 会拒绝所有 MCP 请求
 ENV_API_KEY = "MCP_API_KEY"
 
+# MCP server 配置文件路径（相对项目根或绝对路径）；留空用 DEFAULT_SERVERS_FILE
+ENV_SERVERS_FILE = "MCP_SERVERS_FILE"
+DEFAULT_SERVERS_FILE = "config/mcp_servers.yaml"
+_PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
 
 def resolve_url(base: str | None, url: str | None) -> str:
     """把一个 server 的 url 补成完整地址。
@@ -90,15 +95,25 @@ def resolve_base_url(yaml_base: str | None) -> str | None:
     return (yaml_base or "").strip().rstrip("/") or None
 
 
-def load_servers(yaml_path: str) -> dict:
+def servers_file_path() -> str:
+    """MCP server 配置文件路径：`MCP_SERVERS_FILE` 指定，否则 `config/mcp_servers.yaml`（相对项目根）。"""
+    raw = (os.getenv(ENV_SERVERS_FILE) or "").strip()
+    path = raw or DEFAULT_SERVERS_FILE
+    if os.path.isabs(path):
+        return path
+    return os.path.join(_PROJECT_ROOT, path)
+
+
+def load_servers(yaml_path: str | None = None) -> dict:
     """读 MCP 配置并返回补全过 url 的 mcp_servers 段。
 
     配置来源优先级：运行时配置/环境变量 `MCP_SERVERS_JSON`（数据库配置会回写到环境变量）
-    > `yaml_path`。JSON 形状与 yaml 一致：`{"mcp_base_url": "...", "mcp_servers": {...}}`。
+    > `MCP_SERVERS_FILE` 指定的 yaml（默认 `config/mcp_servers.yaml`）。JSON 形状与 yaml 一致：
+    `{"mcp_base_url": "...", "mcp_servers": {...}}`。
     base 地址来源：`MCP_BASE_URL`（运行时配置/环境变量）> 配置顶层 `mcp_base_url`。
     url 已经是完整 http(s) 地址的条目不参与，老配置不受影响。
     """
-    conf = _load_config(yaml_path)
+    conf = _load_config(yaml_path if yaml_path is not None else servers_file_path())
     servers = conf.get("mcp_servers", {}) or {}
     return apply_api_key(
         apply_base_url(servers, resolve_base_url(conf.get("mcp_base_url")))

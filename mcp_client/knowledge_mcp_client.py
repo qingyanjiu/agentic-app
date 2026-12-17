@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 原来那套 langgraph 问答管线（graph/knowledge_qa_langgraph.py）已删除，
 需要知识库能力时直接用它——
 
-    client = KnowledgeMcpClient(url)          # url 见 mcp_server_config.yaml 的 knowledge 段
+    client = KnowledgeMcpClient(url)          # url 见 config/mcp_servers.yaml 的 knowledge 段
     text = await client.call_tool("ragflow:searchKnowledge", {"question": q})
     await client.aclose()
 

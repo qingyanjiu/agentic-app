@@ -50,15 +50,20 @@ SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（
 ```
 
 **配置只有一份，就在本仓库**：模型 `LLM_*`（smart-bot 只支持 `LLM_TYPE=openai`）、业务 MCP
-（`mcp_client/mcp_server_config.yaml` + `MCP_BASE_URL`/`MCP_API_KEY`/`MCP_CALL_TIMEOUT`）、业务提示词
-（`SMART_BOT_SYSTEM_PROMPT_FILE`，默认 `agent/smart_bot_prompt.md`）由 `agent/smart_bot_config.py`
+（`MCP_SERVERS_FILE` 指定文件，默认 `config/mcp_servers.yaml`；数据库 `MCP_SERVERS_JSON` 优先）+ `MCP_BASE_URL`/
+`MCP_API_KEY`/`MCP_CALL_TIMEOUT`、业务提示词（`SMART_BOT_SYSTEM_PROMPT_FILE`，默认
+`config/smart_bot_prompt.md`；运行时配置 `SMART_BOT_SYSTEM_PROMPT` 优先）由 `agent/smart_bot_config.py`
 组装，经 `GET /internal/smart-bot/config` 提供给 agent 服务定期拉取（默认 30 秒一次，见 `docs/架构文档.md` 5.5）；
-`SMART_BOT_MCP_SERVERS=local,devicequery` 可选限定暴露给 smart-bot 的 yaml server（留空 = 全部非
+`SMART_BOT_MCP_SERVERS=local,devicequery` 可选限定暴露给 smart-bot 的 server（留空 = 全部非
 `direct_client` server，scene/knowledge 自动跳过）。可选配置 `SMART_BOT_CONFIG_TOKEN` 作为拉取共享令牌
 （不配时接口只允许本机回环访问）。pi 仓库 `apps/smart-bot-agent` 的 `.env` 只保留进程级参数
 （监听、目录、TTL、`SMART_BOT_AGENT_CONFIG_URL`、拉取间隔/令牌等），模型/MCP/提示词不用再配。
-这些配置也可以在数据库运行时配置里改（`/admin/api/config` 或直接改库；`MCP_SERVERS_JSON` 与
-`SMART_BOT_SYSTEM_PROMPT` 目前 `hidden`，专用配置页面后续再补，见架构文档 5.5.7）。
+这些配置也可以在数据库运行时配置里改（后台配置页 `agent_back` 或 `/admin/api/config`；`MCP_SERVERS_JSON`
+与 `SMART_BOT_SYSTEM_PROMPT` 已在页面展示，JSON 保存前会校验结构），见架构文档 5.5.7。
+**配置文件位置**：环境变量在 `.env`（模板 `.env.example`）；数据库运行时配置（`runtime_config.py` 的
+`t_runtime_config`，后台配置页/`/admin/api/config`）优先于 `.env`；MCP 列表按数据库 `MCP_SERVERS_JSON` >
+`.env` 的 `MCP_SERVERS_FILE` > `config/mcp_servers.yaml`，业务提示词按数据库 `SMART_BOT_SYSTEM_PROMPT` >
+`SMART_BOT_SYSTEM_PROMPT_FILE` > `config/smart_bot_prompt.md`（见 `config/README.md`）。
 `AGENT_BACKEND` / `SMART_BOT_AGENT_URL` 在后台运行时配置（`/admin/api/config`）里也能改，下一轮生效；
 模型/MCP/提示词改动在 agent 下一次拉取（默认 ≤30 秒）后生效。只影响业务问答，`mode=kb`、场景控制、
 历史落盘、埋点与运营后台不变。**`smart-bot` 后端不经过本仓库的意图分类 / L1 预路由 / 槽位抽取 /
@@ -74,7 +79,7 @@ agent/loop/            Loop Agent（router / pipeline / agent / domains / runtim
 agent/backend.py       Agent 后端开关（AGENT_BACKEND=python|smart-bot）
 agent/smart_bot_config.py  smart-bot 唯一配置源（LLM / MCP / 提示词）
 agent/smart_bot_config_api.py  GET /internal/smart-bot/config：供 smart-bot-agent 定期拉取配置
-agent/smart_bot_prompt.md  smart-bot 默认业务口径提示词（可用 SMART_BOT_SYSTEM_PROMPT_FILE 覆盖）
+config/                本地配置模板（mcp_servers.yaml / smart_bot_prompt.md；见 config/README.md）
 agent/smart_bot_bridge.py  SMART_BOT agent 服务 WS 桥接（AGENT_BACKEND=smart-bot 时启用）
 agent/scene_control.py UE 场景控制编排（顺序调用，无图引擎）
 agent/intent/          意图分类（BGE 向量）+ 槽位抽取（正则/词典）

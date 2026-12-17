@@ -327,7 +327,7 @@ def test_app_defines_base_dir():
     """app.py 必须定义模块级 BASE_DIR。
 
     历史事故：彻底去 langchain 时把 BASE_DIR 的定义一起删了，但
-    _scene_mcp_url() 还在用它读 mcp_server_config.yaml：
+    _scene_mcp_url() 还在用它读 config/mcp_servers.yaml：
 
         NameError: name 'BASE_DIR' is not defined
         → except 吞掉 → url = ""
@@ -355,10 +355,10 @@ def test_app_defines_base_dir():
 
 
 def test_scene_server_url_configured():
-    """mcp_server_config.yaml 里必须有 scene.url，否则场景控制整体不可用。"""
+    """config/mcp_servers.yaml 里必须有 scene.url，否则场景控制整体不可用。"""
     from mcp_client.mcp_config import load_servers
 
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
     scene = conf.get("scene") or {}
     assert scene.get("url"), f"scene.url 未配置：{scene}"
     assert scene.get("direct_client") is True, "scene 必须 direct_client（逐请求注入 X-Session-Id）"

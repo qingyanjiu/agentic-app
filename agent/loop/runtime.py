@@ -27,7 +27,7 @@ from .types import ToolTimeoutError
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MCP_CONFIG = "mcp_client/mcp_server_config.yaml"
+DEFAULT_MCP_CONFIG: str | None = None
 
 # 单次 MCP 工具调用超时。原则：宁可 15 秒后判超时，也不让用户无限等——
 # 平台慢接口是服务端的事，不该由用户的时间来承担。
@@ -36,8 +36,8 @@ DEFAULT_MCP_CONFIG = "mcp_client/mcp_server_config.yaml"
 DEFAULT_CALL_TIMEOUT = 15.0
 DEFAULT_CONNECT_TIMEOUT = 10.0
 
-def load_servers(yaml_path: str) -> dict:
-    """读 mcp_server_config.yaml 的 mcp_servers 段（url 已按 mcp_base_url 补全）。
+def load_servers(yaml_path: str | None = None) -> dict:
+    """读 MCP 配置（默认由 `MCP_SERVERS_FILE` 或 `config/mcp_servers.yaml` 指定）的 mcp_servers 段。
 
     不复用 mcp_client.mcp_loader：后者顶部 import 了 langchain_mcp_adapters，
     会把 langchain 一起拉进来。mcp_client.mcp_config 只依赖标准库 + pyyaml。
@@ -89,7 +89,7 @@ class McpToolbox:
 
     def __init__(
         self,
-        yaml_path: str = DEFAULT_MCP_CONFIG,
+        yaml_path: str | None = DEFAULT_MCP_CONFIG,
         timeout: float | None = None,
         connect_timeout: float | None = None,
     ) -> None:
@@ -116,7 +116,8 @@ class McpToolbox:
     def _server_config(self, server: str) -> dict:
         conf = load_servers(self.yaml_path).get(server)
         if not isinstance(conf, dict):
-            raise RuntimeError(f"MCP 配置中不存在 server [{server}]：{self.yaml_path}")
+            where = self.yaml_path or "MCP_SERVERS_FILE/config/mcp_servers.yaml"
+            raise RuntimeError(f"MCP 配置中不存在 server [{server}]：{where}")
         if conf.get("direct_client"):
             raise RuntimeError(f"MCP server [{server}] 由专属直连客户端接管，不走 McpToolbox")
         if not conf.get("url"):

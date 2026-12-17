@@ -4,7 +4,7 @@ import base64
 import os
 import re
 
-# 项目根目录：读 mcp_server_config.yaml / .env 这类"相对仓库根"的路径都靠它。
+# 项目根目录：读 config/ 下配置 / .env 这类"相对仓库根"的路径都靠它。
 # 注意：这段定义在去 langchain 时被误删，但 _scene_mcp_url() 还在用 —— 于是
 # 读取 scene 配置抛 NameError 被 except 吞掉，场景地址恒为空，
 # scene_available 因此为 False，所有场景指令都不再分流，直接落到
@@ -494,7 +494,7 @@ _scene_url_cache = None
 
 
 def _scene_mcp_url() -> str:
-    """场景服务地址：优先环境变量，其次 mcp_server_config.yaml 的 scene 条目
+    """场景服务地址：优先环境变量，其次配置文件（MCP_SERVERS_FILE，默认 config/mcp_servers.yaml）的 scene 条目
 
     结果缓存：场景控制现在参与每轮意图分流，避免每条消息都读一遍 yaml。
     没配置时返回空串，分流逻辑据此关闭场景自动识别。
@@ -507,14 +507,13 @@ def _scene_mcp_url() -> str:
         try:
             # load_servers = 纯标准库版的 load_mcp_config（旧的 mcp_loader 已随 langchain 一起删掉）
             from mcp_client.mcp_config import load_servers
-            conf = load_servers(os.path.join(BASE_DIR, "mcp_client", "mcp_server_config.yaml"))
+            conf = load_servers()
             url = ((conf.get("scene") or {}).get("url")) or ""
         except Exception as e:
             logger.warning(f"读取 scene MCP 配置失败(仅场景控制不可用): {e}")
             url = ""
     _scene_url_cache = url
     return url
-
 
 
 
@@ -550,7 +549,7 @@ def _knowledge_mcp_url() -> str:
     try:
         from mcp_client.mcp_config import load_servers
 
-        conf = load_servers(os.path.join(BASE_DIR, "mcp_client", "mcp_server_config.yaml"))
+        conf = load_servers()
         url = ((conf.get("knowledge") or {}).get("url")) or ""
     except Exception as e:
         logger.warning(f"读取 knowledge MCP 配置失败(知识库兜底通道不可用): {e}")

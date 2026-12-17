@@ -5,16 +5,20 @@
 #   —— 13 张业务图、场景图、KB 问答管线、语音链路都已删除，
 #      编排改由 agent/loop（loop agent）+ agent/scene_control.py（顺序调用）承担。
 #   注意：`mcp` 以前是靠 langchain_mcp_adapters 传递装进来的，现在必须显式声明。
+# 2026-12-16 更新：版本与当前 loop-only 运行环境对齐；补充 smart-bot WS 桥接所需的
+#   websockets 与 Word 样式接口所需的 requests，新增代码直接延迟导入的 transformers。
 
 # ---- Web 服务（入口 app.py）----
-fastapi==0.122.0
-uvicorn==0.38.0
-pydantic==2.12.4
+fastapi==0.137.2
+uvicorn==0.49.0
+pydantic==2.13.4
 
-# ---- 模型调用 ----
-openai==2.7.2                   # agent/loop 与 models/llm.py 唯一的模型客户端
+# ---- 模型调用与网络客户端 ----
+openai==2.43.0                  # agent/loop 与 models/llm.py 唯一的模型客户端
 httpx==0.28.1                   # 场景(/mcp/scene)、知识库(/mcp/knowledge) 的直连客户端
-python-dotenv==1.2.1           # app.py 读取项目根 .env（非空系统环境优先，空串视为未设置）
+python-dotenv==1.2.2            # app.py 读取项目根 .env（非空系统环境优先，空串视为未设置）
+requests==2.34.2                # doc_tools/word_gen_json.py 加载远程 Word 样式配置
+websockets==16.0                # agent/smart_bot_bridge.py 连接 SMART_BOT agent 服务；脚本也使用
 
 # ---- 本地缓存（memory/session_state.py 用 TTLCache 做会话状态的过期回收）----
 cachetools==7.1.4
@@ -23,12 +27,13 @@ cachetools==7.1.4
 mcp==1.30.0
 
 # ---- 意图识别（agent/intent：向量模型 + 中文分词）----
-sentence-transformers==3.0.1
-numpy==1.26.3
-jionlp
+sentence-transformers==5.5.1
+transformers==5.11.0            # memory/token_estimator.py 延迟加载 AutoTokenizer；classifier 读取版本
+numpy==2.4.4
+jionlp==1.5.31
 
 # ---- 配置 ----
-PyYAML==6.0.1                   # mcp_client/mcp_server_config.yaml
+PyYAML==6.0.3                   # config/mcp_servers.yaml（或 MCP_SERVERS_FILE 指定文件）
 
 # ---- 持久化（db/：SQLite / MySQL 双后端）----
 SQLAlchemy==2.0.25
@@ -36,9 +41,7 @@ pymysql>=1.1.2                  # 部署镜像 slim 自带 1.4.6，不锁死小�
 
 # ---- 报告生成（doc_tools：Word 排版；matplotlib 仅图表用，缺失时降级为表格）----
 python-docx==1.2.0
-matplotlib==3.8.4
-# ---- 冒烟脚本（scripts/ws_loop_smoke.py）----
-websockets==15.0.1
+matplotlib==3.11.2
 
 # ---- 测试 ----
 pytest==9.1.1

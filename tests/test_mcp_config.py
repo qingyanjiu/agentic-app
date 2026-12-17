@@ -1,7 +1,7 @@
 """MCP 配置地址归一化的测试。
 
-背景：yaml 里 15 个 server 原来每条都写完整 url（`http://10.204.146.44:2222/mcp/xxx`），
-换部署环境（宿主机 ↔ 容器网络）要改 15 处。现在顶层写一个 `mcp_base_url`，
+背景：yaml 里 HTTP server 原来每条都写完整 url（`http://10.204.146.44:2222/mcp/xxx`），
+换部署环境（宿主机 ↔ 容器网络）要改很多处。现在顶层写一个 `mcp_base_url`，
 各条只写路径（`/personStatus`），读取时自动拼接。
 """
 from mcp_client.mcp_config import (
@@ -65,14 +65,18 @@ def test_apply_base_url_without_base_does_nothing():
 
 
 def test_real_config_file_resolves():
-    """真实配置文件：15 个 server 全部补全成完整地址，direct_client 标记不能丢。"""
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    """真实配置文件：HTTP server 补全地址，stdio 保留 command/args，direct_client 不能丢。"""
+    conf = load_servers("config/mcp_servers.yaml")
 
-    assert len(conf) == 15
+    assert len(conf) == 16
     for name, item in conf.items():
         url = item.get("url") or ""
-        assert url.startswith("http"), f"{name} 没补全：{url}"
+        if url:
+            assert url.startswith("http"), f"{name} 没补全：{url}"
+        else:
+            assert item.get("command") == "uvx", f"{name} 缺少 url 或 command"
 
+    assert conf["search"]["args"] == ["free-search-mcp"]
     assert conf["scene"]["direct_client"] is True
     assert conf["knowledge"]["direct_client"] is True
 
@@ -105,11 +109,13 @@ def test_env_base_url_strips_trailing_slash(monkeypatch):
 def test_env_base_url_overrides_real_config(monkeypatch):
     """部署时只改环境变量，不用动仓库里的 yaml。"""
     monkeypatch.setenv("MCP_BASE_URL", "http://env-host:2223/mcp")
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
 
-    assert len(conf) == 15
+    assert len(conf) == 16
     for name, item in conf.items():
         url = item.get("url") or ""
+        if not url:
+            continue
         assert url.startswith("http://env-host:2223/mcp/"), f"{name} 没跟着环境变量走：{url}"
     # 不靠 url 的标记不能因为换 base 丢掉
     assert conf["scene"]["direct_client"] is True
@@ -117,7 +123,7 @@ def test_env_base_url_overrides_real_config(monkeypatch):
 
 def test_real_config_uses_yaml_base_without_env(monkeypatch):
     monkeypatch.delenv("MCP_BASE_URL", raising=False)
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
     assert conf["local"]["url"].endswith("/personStatus")
     assert conf["local"]["url"].startswith("http")
 
@@ -128,12 +134,12 @@ def test_real_config_has_all_domains():
     原来这条在 tests/test_mcp_loader.py 里，随 langchain 版 loader 一起删掉后搬到这里，
     改成直接读 mcp_config.load_servers，覆盖不变。
     """
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
     for name in ["local", "security", "canteen", "vehicle", "information",
                  "energy", "meeting", "fire", "device", "devicequery",
-                 "knowledge", "scene"]:
+                 "knowledge", "scene", "search"]:
         assert name in conf, f"配置缺少 server [{name}]"
-        assert conf[name].get("url"), f"server [{name}] 缺少 url"
+        assert conf[name].get("url") or conf[name].get("command"), f"server [{name}] 缺少 url 或 command"
 
 
 def test_config_missing_file_raises(tmp_path):
@@ -187,7 +193,7 @@ def test_load_servers_injects_api_key(monkeypatch):
     from mcp_client.mcp_config import load_servers
 
     monkeypatch.setenv("MCP_API_KEY", "demo-key")
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
 
     scene = conf["scene"]
     assert scene["headers"]["Authorization"] == "Bearer demo-key"
@@ -223,7 +229,7 @@ def test_mcp_servers_json_overrides_yaml(monkeypatch):
         ),
     )
 
-    conf = load_servers("mcp_client/mcp_server_config.yaml")
+    conf = load_servers("config/mcp_servers.yaml")
 
     assert list(conf) == ["local", "scene"]
     assert conf["local"]["url"] == "http://override/mcp/personStatus"
@@ -234,7 +240,7 @@ def test_mcp_servers_json_overrides_yaml(monkeypatch):
 def test_invalid_mcp_servers_json_raises(monkeypatch):
     monkeypatch.setenv("MCP_SERVERS_JSON", "{not json")
     try:
-        load_servers("mcp_client/mcp_server_config.yaml")
+        load_servers("config/mcp_servers.yaml")
     except ValueError as exc:
         assert "MCP_SERVERS_JSON" in str(exc)
     else:
@@ -253,3 +259,20 @@ def test_knowledge_client_sends_authorization(monkeypatch):
     headers = KnowledgeMcpClient("http://h/mcp/knowledge")._headers()
 
     assert headers["Authorization"] == "Bearer demo-key"
+
+
+def test_mcp_servers_file_env_selects_file(monkeypatch, tmp_path):
+    """MCP_SERVERS_FILE 指向本地配置时，load_servers() 读该文件而不是默认模板。"""
+    custom = tmp_path / "servers.yaml"
+    custom.write_text(
+        "mcp_servers:\n  custom:\n    url: /custom\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("MCP_SERVERS_FILE", str(custom))
+    monkeypatch.delenv("MCP_SERVERS_JSON", raising=False)
+    monkeypatch.delenv("MCP_BASE_URL", raising=False)
+
+    conf = load_servers()
+
+    assert list(conf) == ["custom"]
+    assert conf["custom"]["url"] == "/custom"

@@ -25,6 +25,9 @@ build/
 # --- 环境变量 / 密钥 ---
 .env
 .env.*
+# 本地覆盖的配置文件（.env 可通过 MCP_SERVERS_FILE / SMART_BOT_SYSTEM_PROMPT_FILE 指定）
+config/*.local.yaml
+config/*.local.md
 key.sh
 *.key
 *.pem

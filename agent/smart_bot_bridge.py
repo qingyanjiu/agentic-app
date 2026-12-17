@@ -9,9 +9,9 @@
     {"type": "turn", "user_id": "...", "session_id": "...", "query": "...",
      "mode": "loop", "history": [{"role": "user|assistant", "content": "..."}]}
 
-- 模型、业务 MCP 列表/密钥/超时、系统提示词都以 agentic-app 的配置为唯一来源（`.env` +
-  `mcp_server_config.yaml` + `agent/smart_bot_prompt.md`），由 agent 服务定期从
-  `GET /internal/smart-bot/config` 拉取（见 agent/smart_bot_config_api.py），不再随每轮消息下发。
+- 模型、业务 MCP 列表/密钥/超时、系统提示词都以 agentic-app 的配置为唯一来源（数据库运行时配置
+  优先于 `.env` 指定的 `MCP_SERVERS_FILE` / `SMART_BOT_SYSTEM_PROMPT_FILE`，默认模板在 `config/`），
+  由 agent 服务定期从 `GET /internal/smart-bot/config` 拉取（见 agent/smart_bot_config_api.py），不再随每轮消息下发。
 - 配置变化时 agent 服务会重建模型/MCP 并释放旧会话；下一轮可凭 history 恢复上下文。
 
 - 会话状态由 agent 服务按 `user_id + session_id` 维护；`history` 是 agentic-app 落盘的

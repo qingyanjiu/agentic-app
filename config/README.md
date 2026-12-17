@@ -1,0 +1,116 @@
+# 配置文件目录
+
+这里放 agentic-app 的本地配置文件模板：
+
+| 文件 | 用途 | `.env` 路径变量 |
+|---|---|---|
+| `mcp_servers.yaml` | MCP server 列表模板（结构与 `MCP_SERVERS_JSON` 相同） | `MCP_SERVERS_FILE`（默认 `config/mcp_servers.yaml`） |
+| `smart_bot_prompt.md` | smart-bot 业务口径提示词模板 | `SMART_BOT_SYSTEM_PROMPT_FILE`（默认 `config/smart_bot_prompt.md`） |
+
+## 优先级
+
+1. 数据库运行时配置：`MCP_SERVERS_JSON` / `SMART_BOT_SYSTEM_PROMPT`（后台配置页 `agent_back` 可编辑）
+2. `.env` 指定文件路径：`MCP_SERVERS_FILE` / `SMART_BOT_SYSTEM_PROMPT_FILE`（相对项目根或绝对路径）
+3. 本目录默认模板：`config/mcp_servers.yaml` / `config/smart_bot_prompt.md`
+
+## MCP 配置格式
+
+`config/mcp_servers.yaml` 和数据库的 `MCP_SERVERS_JSON` 是同一套结构。每个 server 条目是 **HTTP 或 stdio 二选一**，不能同时写 `url` 和 `command`。
+
+```yaml
+mcp_base_url: http://10.204.146.44:2223/mcp   # 可选；MCP_BASE_URL 优先
+mcp_servers:
+  # HTTP MCP：相对 url 拼到 mcp_base_url；也可写完整 http(s) 地址
+  local:
+    transport: streamable_http
+    url: /personStatus
+  scene:
+    transport: streamable_http
+    url: /scene
+    direct_client: true                        # 不由 smart-bot 调用
+  # 另一个 HTTP MCP，可带自定义请求头
+  # search_http:
+  #   url: https://search.example/mcp
+  #   headers:
+  #     X-Api-Key: your-key
+
+  # stdio MCP：smart-bot-agent 启动本地子进程，通过 stdin/stdout 对话
+  search:
+    transport: stdio
+    command: uvx                               # 可执行文件名，必须在 PATH 中
+    args:
+      - free-search-mcp
+```
+
+### 顶层字段
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `mcp_base_url` | string | 否 | 相对 `url` 的 base 地址；可被运行时配置/环境变量 `MCP_BASE_URL` 覆盖 |
+| `mcp_servers` | object | 否 | server 名到配置条目的映射；`name` 会用于工具名前缀（smart-bot 为 `mcp__<name>__<tool>`） |
+
+### `mcp_servers.<name>` 字段
+
+| 字段 | 类型 | 必填 | 说明 |
+|---|---|---|---|
+| `transport` | string | 否 | 目前支持 `streamable_http`（HTTP）和 `stdio`；仅作标识，实际按 `url` / `command` 判断 |
+| `url` | string | HTTP 必填 | MCP 端点。相对路径会与 `mcp_base_url` 拼接；完整 `http://` / `https://` 地址会忽略 base |
+| `headers` | object | 否 | HTTP 附加请求头，键和值都必须是字符串。`MCP_API_KEY` 非空时会自动补 `Authorization: Bearer <MCP_API_KEY>`，不覆盖条目已有值 |
+| `command` | string | stdio 必填 | 可执行文件名（如 `uvx`、`python`），必须是单个可执行文件，不能写整条 shell 命令 |
+| `args` | string[] | 否 | 传给 `command` 的参数字符串数组；默认 `[]` |
+| `env` | object | 否 | 传给 stdio 子进程的环境变量，键和值都必须是字符串；默认 `{}` |
+| `direct_client` | boolean | 否 | 默认 `false`。`true` 表示只由本仓库专用客户端直连（如 `scene` / `knowledge`），不会下发给 smart-bot，也不走通用 `McpToolbox` |
+
+### 数据库 `MCP_SERVERS_JSON` 示例
+
+配置页的 JSON 编辑器填写同样结构：
+
+```json
+{
+  "mcp_base_url": "http://mcp-sidecar:2223/mcp",
+  "mcp_servers": {
+    "local": {
+      "transport": "streamable_http",
+      "url": "/personStatus"
+    },
+    "search": {
+      "transport": "stdio",
+      "command": "uvx",
+      "args": ["free-search-mcp"]
+    }
+  }
+}
+```
+
+### 选择与限制
+
+- `SMART_BOT_MCP_SERVERS` 可指定只暴露给 smart-bot 的 server（逗号分隔，写这里的键名，例如 `local,devicequery,search`）；留空表示全部非 `direct_client` server。
+- `MCP_BASE_URL` 覆盖 `mcp_base_url`；`MCP_SERVERS_JSON` 非空时整体优先于 `.env` 指定的文件和本模板。
+- **支持 HTTP（streamable_http）和 stdio 两种 MCP；不支持 `sse`。** 同一 server 不能同时配置 `url` 和 `command`。
+- stdio 条目需要 `smart-bot-agent` 进程所在的机器/容器里存在对应的可执行文件（例如 `uvx`）。每次会话启动时由 pi 拉起该子进程，因此要确保 PATH、依赖安装和子进程权限可用。
+- 当前模板里的 `search` 使用 `free-search-mcp`：免费、无需 API key，支持 `search` / `ask` / `exec` 工具。需要宿主安装 `uv`（提供 `uvx`）；首次运行会由 `uvx` 缓存依赖，建议先执行一次 `uvx free-search-mcp --help` 预热。`exec` 是它提供的沙箱 JS 工具，不需要可忽略。
+- 不要把真实密钥写进仓库模板：统一使用 `.env` 的 `MCP_API_KEY`，或使用被 `.gitignore` 忽略的本地覆盖文件/后台运行时配置。stdio 的 `env` 值在写入 `<agentDir>/mcp.json` 时会转成 `SMART_BOT_AGENT_MCP_ENV_n` 环境变量引用，不落明文到文件。
+
+## 提示词文件
+
+`config/smart_bot_prompt.md` 是 smart-bot 的系统提示词模板，内容按 Markdown/纯文本原样读取：
+
+- 优先级：数据库 `SMART_BOT_SYSTEM_PROMPT`（配置页可编辑）> `.env` 的 `SMART_BOT_SYSTEM_PROMPT_FILE` > `config/smart_bot_prompt.md`
+- 修改后，smart-bot-agent 在下一次配置拉取（默认 ≤30 秒）生效
+- 当前模板已写明：非园区问题（如旅游规划、常识查询）可用搜索工具查询公开信息；园区业务数据仍必须走园区 MCP。业务范围、拒答口径等约束需要直接写在提示词里，模型不会自动从工具列表推断出明确的拒答规则
+
+## 本地覆盖示例
+
+不想直接改仓库里的模板时，复制一份本地文件并在 `.env` 中指定路径（`*.local.*` 已被 `.gitignore` 忽略）：
+
+```bash
+cp config/mcp_servers.yaml config/mcp_servers.local.yaml
+cp config/smart_bot_prompt.md config/smart_bot_prompt.local.md
+```
+
+```dotenv
+MCP_SERVERS_FILE=config/mcp_servers.local.yaml
+SMART_BOT_SYSTEM_PROMPT_FILE=config/smart_bot_prompt.local.md
+```
+
+`MCP_BASE_URL`、`MCP_API_KEY` 等标量仍放 `.env`；`mcp_servers.yaml` 里的 `url` 可以写相对路径，由 `MCP_BASE_URL` 补齐。
