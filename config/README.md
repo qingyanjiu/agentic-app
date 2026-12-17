@@ -7,6 +7,8 @@
 | `mcp_servers.yaml` | MCP server 列表模板（结构与 `MCP_SERVERS_JSON` 相同） | `MCP_SERVERS_FILE`（默认 `config/mcp_servers.yaml`） |
 | `smart_bot_prompt.md` | smart-bot 业务口径提示词模板 | `SMART_BOT_SYSTEM_PROMPT_FILE`（默认 `config/smart_bot_prompt.md`） |
 
+Skill 与 MCP 的添加步骤、格式和生效方式见 [`../docs/Skill与MCP添加说明.md`](../docs/Skill与MCP添加说明.md)。
+
 ## 优先级
 
 1. 数据库运行时配置：`MCP_SERVERS_JSON` / `SMART_BOT_SYSTEM_PROMPT`（后台配置页 `agent_back` 可编辑）

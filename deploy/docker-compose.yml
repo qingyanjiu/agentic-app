@@ -247,7 +247,7 @@ services:
       # agentDir 可写（运行时生成 models.json / mcp.json / system-prompt.md；宿主机目录需属主可写）
       - ${SMART_BOT_DATA_DIR:-/Users/louisliu/dev/AI_projects/agentic-app/deploy/smart-bot-data}/agent:/data/smart-bot/agent
       # 工作目录放口径文档/AGENTS.md/skills，只读挂载
-      - ${SMART_BOT_DATA_DIR:-/Users/louisliu/dev/AI_projects/agentic-app/deploy/smart-bot-data}/knowledge:/data/smart-bot/knowledge:ro
+      - ${SMART_BOT_DATA_DIR:-/Users/louisliu/dev/AI_projects/agentic-app/deploy/smart-bot-data}/default:/data/smart-bot/default:ro
     depends_on:
       # 启动后立即拉取配置；agentic-app 未就绪时每 5 秒重试
       agentic-app:
