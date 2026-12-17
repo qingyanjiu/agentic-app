@@ -186,8 +186,12 @@ async def handle_chat(
             history = []
 
         url = agent_service_url()
+        connect_kwargs: dict[str, Any] = {"open_timeout": CONNECT_TIMEOUT}
+        ws_token = (os.getenv("SMART_BOT_CONFIG_TOKEN") or "").strip()
+        if ws_token:
+            connect_kwargs["additional_headers"] = {"X-Smart-Bot-Token": ws_token}
         try:
-            async with ws_connect(url, open_timeout=CONNECT_TIMEOUT) as conn:
+            async with ws_connect(url, **connect_kwargs) as conn:
                 await conn.send(
                     json.dumps(
                         {

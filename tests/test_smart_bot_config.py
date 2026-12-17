@@ -58,7 +58,7 @@ def test_mcp_servers_exclude_direct_client_scene_and_knowledge(monkeypatch, tmp_
     assert "devicequery" in servers
     assert servers["search"] == {
         "command": "uvx",
-        "args": ["free-search-mcp"],
+        "args": ["--from", "free-search-mcp==1.0.1", "free-search-mcp"],
         "env": {},
         "timeout": 15.0,
     }

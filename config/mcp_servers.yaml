@@ -164,6 +164,8 @@ mcp_servers:
     transport: stdio
     command: uvx
     args:
+      - --from
+      - free-search-mcp==1.0.1
       - free-search-mcp
 
 # 说明：

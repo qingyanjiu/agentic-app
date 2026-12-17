@@ -39,6 +39,8 @@ mcp_servers:
     transport: stdio
     command: uvx                               # 可执行文件名，必须在 PATH 中
     args:
+      - --from
+      - free-search-mcp==1.0.1
       - free-search-mcp
 ```
 
@@ -76,7 +78,7 @@ mcp_servers:
     "search": {
       "transport": "stdio",
       "command": "uvx",
-      "args": ["free-search-mcp"]
+      "args": ["--from", "free-search-mcp==1.0.1", "free-search-mcp"]
     }
   }
 }
@@ -88,7 +90,7 @@ mcp_servers:
 - `MCP_BASE_URL` 覆盖 `mcp_base_url`；`MCP_SERVERS_JSON` 非空时整体优先于 `.env` 指定的文件和本模板。
 - **支持 HTTP（streamable_http）和 stdio 两种 MCP；不支持 `sse`。** 同一 server 不能同时配置 `url` 和 `command`。
 - stdio 条目需要 `smart-bot-agent` 进程所在的机器/容器里存在对应的可执行文件（例如 `uvx`）。每次会话启动时由 pi 拉起该子进程，因此要确保 PATH、依赖安装和子进程权限可用。
-- 当前模板里的 `search` 使用 `free-search-mcp`：免费、无需 API key，支持 `search` / `ask` / `exec` 工具。需要宿主安装 `uv`（提供 `uvx`）；首次运行会由 `uvx` 缓存依赖，建议先执行一次 `uvx free-search-mcp --help` 预热。`exec` 是它提供的沙箱 JS 工具，不需要可忽略。
+- 当前模板里的 `search` 使用固定版本 `free-search-mcp==1.0.1`（`uvx --from free-search-mcp==1.0.1 free-search-mcp`）：免费、无需 API key，支持 `search` / `ask` / `exec` 工具。需要宿主安装 `uv`（提供 `uvx`）；首次运行会由 `uvx` 缓存依赖，建议先执行一次 `uvx --from free-search-mcp==1.0.1 free-search-mcp --help` 预热。`exec` 是它提供的沙箱 JS 工具，不需要可忽略；如不需要搜索可直接从 `SMART_BOT_MCP_SERVERS` 中排除 `search` 或删除该条目。
 - 不要把真实密钥写进仓库模板：统一使用 `.env` 的 `MCP_API_KEY`，或使用被 `.gitignore` 忽略的本地覆盖文件/后台运行时配置。stdio 的 `env` 值在写入 `<agentDir>/mcp.json` 时会转成 `SMART_BOT_AGENT_MCP_ENV_n` 环境变量引用，不落明文到文件。
 
 ## 提示词文件

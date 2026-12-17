@@ -76,7 +76,7 @@ def test_real_config_file_resolves():
         else:
             assert item.get("command") == "uvx", f"{name} 缺少 url 或 command"
 
-    assert conf["search"]["args"] == ["free-search-mcp"]
+    assert conf["search"]["args"] == ["--from", "free-search-mcp==1.0.1", "free-search-mcp"]
     assert conf["scene"]["direct_client"] is True
     assert conf["knowledge"]["direct_client"] is True
 
