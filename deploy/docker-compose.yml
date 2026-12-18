@@ -27,9 +27,11 @@
 #   docker build -t qingyanjiu/mcp-sidecar:latest .
 #   # sidecar 运行时目录必须存在 jar：${MCP_CODE_DIR}/deploy/mcp-sidecar.jar
 #
-# 对外只有一个入口：宿主机 Nginx 的 80/443 → 127.0.0.1:2222（mcp-sidecar）
+# 对外入口：Nginx 容器（agent-back-nginx）80/443 → mcp-sidecar:2222（同一 Compose 网络）
+#   /agent_manager/**                  → Nginx 静态托管 agent_back（挂载 deploy/agent_back）
 #   /llm/chat、/llm/gen_doc、/ws/scene → sidecar 的 WS 代理 → agentic-app:8001
 #   /admin/api/**、/chat/sessions/**   → sidecar 的 HTTP/WS 代理 → agentic-app:8001
+# sidecar 的 127.0.0.1:2222 仍保留为宿主机回环访问（兼容宿主机 Nginx/调试）
 # agentic-app 的 8001 只在容器网络里 expose，宿主机和浏览器都碰不到它。
 #   agentic-app → mcp-sidecar:2223 (/mcp/**，只走 ai-agenic-network 容器网络，不发布到宿主机)
 #   agentic-app → smart-bot:8100 (/agent WS，只走 smartbot-net 容器网络，需共享令牌)
@@ -286,7 +288,7 @@ services:
     command: ["sh", "docker-start.sh"]
     stop_grace_period: 30s
     ports:
-      # 只绑宿主机回环：由同机 Nginx 反代到 2222，不对局域网/公网直接开放。
+      # 宿主机回环保留给宿主机 Nginx/调试；Nginx 容器走 ai-agenic-network 的 mcp-sidecar:2222。
       - "127.0.0.1:${MCP_PORT:-2222}:2222"
     expose:
       # 内网 MCP 端口：/mcp/** 专用，不发布到宿主机
@@ -339,6 +341,23 @@ services:
       start_period: 120s
     mem_limit: 2g
     mem_reservation: 1g
+
+  # ---------- 大屏 Nginx：静态托管 agent_back + 反代 sidecar ----------
+  nginx:
+    <<: *common
+    image: ${NGINX_IMAGE:-nginx:latest}
+    container_name: agent-back-nginx
+    hostname: agent-back-nginx
+    ports:
+      - "${NGINX_HTTP_PORT:-80}:80"
+      - "${NGINX_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./nginx-agent-back.conf:/etc/nginx/nginx.conf:ro
+      - ${AGENT_BACK_DIR:-./agent_back}:/usr/share/nginx/html/agent_back:ro
+      - ${NGINX_SSL_DIR:-./nginx-ssl}:/etc/nginx/ssl:ro
+    depends_on:
+      mcp-sidecar:
+        condition: service_started
 
   # 只保活的 app 调试容器，不进默认 up 流程：
   #   docker compose --profile debug up -d agentic-shell

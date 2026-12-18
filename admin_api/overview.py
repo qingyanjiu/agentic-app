@@ -94,15 +94,14 @@ def _empty(range_name: str, live: dict[str, Any] | None = None) -> dict[str, Any
     }
 
 
-# 会话活动的两张源表合并；`first_seen` 靠下面的 MIN(ts) 算
-_ACTIVITY_CTE = """
-    WITH activity AS (
-        SELECT session_id, ts FROM t_chat_event
-        WHERE session_id IS NOT NULL
-        UNION ALL
-        SELECT session_id, ts FROM t_token_usage
-        WHERE session_id IS NOT NULL
-    )
+# 会话活动的两张源表合并；`first_seen` 靠下面的 MIN(ts) 算。
+# 不用 WITH（CTE）：线上 MySQL 5.7 不支持，改用派生表子查询（SQLite 同样可用）。
+_ACTIVITY_UNION = """
+    SELECT session_id, ts FROM t_chat_event
+    WHERE session_id IS NOT NULL
+    UNION ALL
+    SELECT session_id, ts FROM t_token_usage
+    WHERE session_id IS NOT NULL
 """
 
 
@@ -129,18 +128,21 @@ def overview(
 
         sessions = _fetch_scalar(
             f"""
-            {_ACTIVITY_CTE}
-            SELECT COUNT(DISTINCT session_id) FROM activity WHERE {where}
+            SELECT COUNT(DISTINCT session_id) FROM (
+                {_ACTIVITY_UNION}
+            ) AS activity
+            WHERE {where}
             """,
             params,
         )
 
         new_sessions = _fetch_scalar(
             f"""
-            {_ACTIVITY_CTE}
             SELECT COUNT(*) FROM (
                 SELECT session_id, MIN(ts) AS first_seen
-                FROM activity
+                FROM (
+                    {_ACTIVITY_UNION}
+                ) AS activity
                 GROUP BY session_id
             ) AS first_seen_table
             WHERE {first_seen_where}

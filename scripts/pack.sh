@@ -62,6 +62,8 @@ EXCLUDES=(
     "deploy/releases/*"
     "deploy/agentic-app/*"
     "deploy/agent-app/*"
+    "deploy/agent_back/*"
+    "deploy/nginx-ssl/*"
     "deploy/smart-bot/*"
     "deploy/smartbot/*"
     "deploy/pi/*"
