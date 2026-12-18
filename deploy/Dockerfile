@@ -27,7 +27,15 @@ RUN apt-get update && \
 WORKDIR /root/agentic-app
 
 COPY requirements.txt ./
-RUN python3 -m pip install --no-cache-dir -r requirements.txt
+# 当前部署只用 CPU 跑 BGE 意图模型；先装 CPU-only torch，避免 requirements 拉入 nvidia/triton
+RUN python3 -m pip install --no-cache-dir --timeout 120 --retries 10 \
+      --index-url https://download.pytorch.org/whl/cpu \
+      "torch==2.15.0+cpu"
+
+# 可通过 --build-arg PIP_INDEX_URL=... 指定内部/国内 PyPI 镜像
+ARG PIP_INDEX_URL=https://pypi.org/simple
+RUN python3 -m pip install --no-cache-dir --timeout 120 --retries 10 \
+      --index-url "$PIP_INDEX_URL" -r requirements.txt
 
 COPY . .
 RUN chmod +x deploy/docker-start.sh

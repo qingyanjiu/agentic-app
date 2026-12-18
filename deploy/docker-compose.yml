@@ -1,4 +1,4 @@
-# 完整栈：agentic-app（Python agent）+ smart-bot-agent（pi 智能体）+ mcp-sidecar（Java MCP 边车）
+# 完整栈：agentic-app（Python agent）+ smart-bot（pi 智能体）+ mcp-sidecar（Java MCP 边车）
 #
 # 用法（在 agentic-app 仓库的 deploy 目录执行）：
 #   cd /Users/louisliu/dev/AI_projects/agentic-app/deploy
@@ -14,11 +14,11 @@
 # 镜像准备（各项目自带 Dockerfile）：
 #   # agentic-app（也可 docker load 导入已有镜像）
 #   cd /Users/louisliu/dev/AI_projects/agentic-app
-#   docker build -f deploy/Dockerfile -t qingyanjiu/langchain:slim .
+#   docker build -f deploy/Dockerfile -t qingyanjiu/aiagent-agent-app:latest .
 #
-#   # smart-bot-agent（上下文必须是 pi 仓库根目录）
+#   # smart-bot（上下文必须是 pi 仓库根目录）
 #   cd /Users/louisliu/dev/AI_projects/pi
-#   docker build -f apps/smart-bot-agent/Dockerfile -t smart-bot-agent:latest .
+#   docker build -f apps/smart-bot-agent/Dockerfile -t qingyanjiu/aiagent-smartbot:latest .
 #
 #   # mcp-sidecar（先 mvn package 生成 target/*.jar）
 #   cd /Users/louisliu/dev/AI_projects/mcp-sidecar
@@ -31,15 +31,16 @@
 #   /llm/chat、/llm/gen_doc、/ws/scene → sidecar 的 WS 代理 → agentic-app:8001
 #   /admin/api/**、/chat/sessions/**   → sidecar 的 HTTP/WS 代理 → agentic-app:8001
 # agentic-app 的 8001 只在容器网络里 expose，宿主机和浏览器都碰不到它。
-#   agentic-app → mcp-sidecar:2223 (/mcp/**，只走容器网络，不发布到宿主机)
-#   agentic-app → smart-bot-agent:8100 (/agent WS，只走 smartbot-net 容器网络，需共享令牌)
-#   smart-bot-agent → agentic-app:8001 (/internal/smart-bot/config，只走 smartbot-net 容器网络，需共享令牌)
-#   sidecar / redis 只在 ai-agenic-network，不在 smartbot-net，无法直接访问 smart-bot
+#   agentic-app → mcp-sidecar:2223 (/mcp/**，只走 ai-agenic-network 容器网络，不发布到宿主机)
+#   agentic-app → smart-bot:8100 (/agent WS，只走 smartbot-net 容器网络，需共享令牌)
+#   smart-bot → agentic-app:8001 (/internal/smart-bot/config，只走 smartbot-net 容器网络，需共享令牌)
+#   smart-bot → mcp-sidecar:2223 (/mcp/**，走 mcp-bot-net 容器网络，需 MCP_API_KEY)
+#   redis 只在 ai-agenic-network，无法访问 smart-bot；sidecar 通过 mcp-bot-net 访问 smart-bot 的来源受 WS 令牌保护
 #   9970（sidecar actuator）只在容器内探活，不发布到宿主机
 #
 # 设计约定：
 #   1. 镜像只装运行时环境；agentic-app / sidecar 的业务代码以宿主机挂载目录为准，改完 restart 生效。
-#   2. smart-bot-agent 镜像包含 Node 源码与已构建依赖；数据目录用 SMART_BOT_DATA_DIR 挂载持久化。
+#   2. smart-bot 镜像提供打包后的运行环境和依赖，应用产物挂载 deploy/smart-bot；数据目录用 SMART_BOT_DATA_DIR 挂载持久化。
 #   3. 网络名保留 ai-agenic-network，和 sidecar 旧 compose 兼容；不要同时启动两份 compose。
 #   4. 想从宿主机直连 app 调试，把 agentic-app 的 ports 注释取消（只绑 127.0.0.1）。
 #   5. redis 默认不启动；要自包含就 REDIS_HOST=redis 并 docker compose --profile redis up -d。
@@ -67,11 +68,11 @@ services:
   # ---------- python 侧：不对外开端口 ----------
   agentic-app:
     <<: *common
-    # 唯一同时连接 sidecar 网络和 smart-bot 私有网络的边界；sidecar/redis 到不了 smart-bot
+    # 同时连接 sidecar 网络与 smart-bot 私有网络；对外入口和 smart-bot 调用都经这里跨网
     networks:
       - ai-agenic-network
       - smartbot-net
-    image: ${AGENTIC_IMAGE:-qingyanjiu/langchain:slim}
+    image: ${AGENTIC_IMAGE:-qingyanjiu/aiagent-agent-app:latest}
     container_name: agentic-app
     hostname: agentic-app
     working_dir: /root/agentic-app
@@ -83,6 +84,9 @@ services:
     # agentic-app:8001，宿主机和浏览器都碰不到这个端口。
     expose:
       - "${APP_PORT:-8001}"
+    # 仅本地测试 web/index.html 对话页时取消下面 ports 注释（只绑回环；正式部署保持注释）
+    # ports:
+    #   - "127.0.0.1:${APP_PORT:-8001}:${APP_PORT:-8001}"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       PYTHONUNBUFFERED: "1"
@@ -118,9 +122,9 @@ services:
       LOOP_ROLLOUT_USERS: ${LOOP_ROLLOUT_USERS:-}
       # ---- Agent 后端：python 现有 loop / smart-bot agent 服务 ----
       AGENT_BACKEND: ${AGENT_BACKEND:-smart-bot}
-      # smart-bot-agent WebSocket 地址（容器网络服务名；本机联调才写 127.0.0.1）
-      SMART_BOT_AGENT_URL: ${SMART_BOT_AGENT_URL:-ws://smart-bot-agent:8100/agent}
-      # smart-bot-agent 拉取 GET /internal/smart-bot/config 的共享令牌，同时用于 /agent WS 握手鉴权。
+      # smart-bot WebSocket 地址（容器网络服务名；本机联调才写 127.0.0.1）
+      SMART_BOT_AGENT_URL: ${SMART_BOT_AGENT_URL:-ws://smart-bot:8100/agent}
+      # smart-bot 拉取 GET /internal/smart-bot/config 的共享令牌，同时用于 /agent WS 握手鉴权。
       # 跨容器访问不是回环，必须配置非空；smart-bot 侧映射为 SMART_BOT_AGENT_CONFIG_TOKEN / WS_TOKEN。
       SMART_BOT_CONFIG_TOKEN: ${SMART_BOT_CONFIG_TOKEN:-}
       SMART_BOT_MCP_SERVERS: ${SMART_BOT_MCP_SERVERS:-}
@@ -182,10 +186,10 @@ services:
       TOPOLOGY_PLATFORM_URL: ${TOPOLOGY_PLATFORM_URL:-}
       TOPOLOGY_FRONTEND_URL: ${TOPOLOGY_FRONTEND_URL:-}
     volumes:
-      # 代码：宿主机为准
-      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}:/root/agentic-app
-      # 屏蔽宿主机代码目录里的本地 .env：容器配置只来自 compose 注入（部署根目录 .env 或环境变量）
-      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}/deploy/empty.env:/root/agentic-app/.env:ro
+      # 发行目录：deploy/agentic-app（打包后解压到这里）
+      - ./agentic-app:/root/agentic-app
+      # 屏蔽发行目录里的本地 .env：容器配置只来自 compose 注入（部署根目录 .env 或环境变量）
+      - ./empty.env:/root/agentic-app/.env:ro
       # 宿主机模型目录（可选）
       # - ${MODELS_DIR:-/Users/louisliu/dev/models}:/root/models:ro
     healthcheck:
@@ -201,16 +205,17 @@ services:
       start_period: 180s
 
   # ---------- SMART_BOT 侧：pi agent 服务，不对外开端口 ----------
-  smart-bot-agent:
+  smart-bot:
     <<: *common
-    # 只在 smartbot-net：只有 agentic-app 和它互通，sidecar/redis 无法横向访问它
+    # smartbot-net 与 agentic-app 互通；mcp-bot-net 用于直连 mcp-sidecar 的 /mcp/**
     networks:
       - smartbot-net
-    image: ${SMART_BOT_IMAGE:-smart-bot-agent:latest}
-    container_name: smart-bot-agent
-    hostname: smart-bot-agent
+      - mcp-bot-net
+    image: ${SMART_BOT_IMAGE:-qingyanjiu/aiagent-smartbot:latest}
+    container_name: smart-bot
+    hostname: smart-bot
     working_dir: /workspace/pi
-    command: ["node", "apps/smart-bot-agent/src/main.ts"]
+    command: ["node", "apps/smart-bot-agent/dist/main.mjs"]
     # 非 root 运行（默认 10001；宿主机目录属主不同时通过 SMART_BOT_UID/GID 对齐）
     user: "${SMART_BOT_UID:-10001}:${SMART_BOT_GID:-10001}"
     read_only: true
@@ -244,6 +249,8 @@ services:
       SMART_BOT_AGENT_MODEL_CONTEXT_WINDOW: ${SMART_BOT_AGENT_MODEL_CONTEXT_WINDOW:-128000}
       SMART_BOT_AGENT_MODEL_MAX_TOKENS: ${SMART_BOT_AGENT_MODEL_MAX_TOKENS:-16384}
     volumes:
+      # 应用目录：deploy/smart-bot（镜像提供 workspace packages 和 node_modules）
+      - ./smart-bot:/workspace/pi/apps/smart-bot-agent:ro
       # agentDir 可写（运行时生成 models.json / mcp.json / system-prompt.md；宿主机目录需属主可写）
       - ${SMART_BOT_DATA_DIR:-/Users/louisliu/dev/AI_projects/agentic-app/deploy/smart-bot-data}/agent:/data/smart-bot/agent
       # 工作目录放口径文档/AGENTS.md/skills，只读挂载
@@ -271,6 +278,10 @@ services:
     image: ${MCP_IMAGE:-qingyanjiu/mcp-sidecar:latest}
     container_name: mcp-sidecar
     hostname: mcp-sidecar
+    # ai-agenic-network 服务 agentic-app/redis；mcp-bot-net 只额外服务 smart-bot 的 /mcp/** 调用
+    networks:
+      - ai-agenic-network
+      - mcp-bot-net
     working_dir: /app
     command: ["sh", "docker-start.sh"]
     stop_grace_period: 30s
@@ -308,17 +319,14 @@ services:
       PLATFORM_CAPTCHA_CODE: ${PLATFORM_CAPTCHA_CODE:-}
       PLATFORM_ALLOW_PLAINTEXT_LOGIN: ${PLATFORM_ALLOW_PLAINTEXT_LOGIN:-false}
       # 数据库
-      SPRING_DATASOURCE_URL: ${DB_URL:-}
-      SPRING_DATASOURCE_USERNAME: ${DB_USERNAME:-}
-      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:-}
       # WebSocket 握手 Origin 白名单（不是 HTTP CORS）
       WS_ALLOWED_ORIGINS: ${WS_ALLOWED_ORIGINS:-}
       # 上游 python 服务地址：镜像里默认 127.0.0.1:8001，改成同网络服务名
       SPRING_APPLICATION_JSON: >-
         {"mcp":{"internal-port":${MCP_INTERNAL_PORT:-2223}},"llm":{"adminApiBase":"http://agentic-app:${APP_PORT:-8001}","wsPath":{"chat":"ws://agentic-app:${APP_PORT:-8001}/chat/%s/%s","gen_doc":"ws://agentic-app:${APP_PORT:-8001}/gen_doc/%s/%s"}}}
     volumes:
-      # jar 和配置放同一个目录：宿主机 mcp-sidecar/deploy 整体挂到 /app
-      - ${MCP_CODE_DIR:-/Users/louisliu/dev/AI_projects/mcp-sidecar}/deploy:/app
+      # 运行文件：deploy/mcp-sidecar（mcp-sidecar.jar、application-server.yml、docker-start.sh、Shanghai）
+      - ./mcp-sidecar:/app
     depends_on:
       # app 启动慢（模型加载），这里只等它开始跑，不等 healthy
       agentic-app:
@@ -338,12 +346,12 @@ services:
   agentic-shell:
     <<: *common
     profiles: ["debug"]
-    image: ${AGENTIC_IMAGE:-qingyanjiu/langchain:slim}
+    image: ${AGENTIC_IMAGE:-qingyanjiu/aiagent-agent-app:latest}
     container_name: agentic-app-shell
     working_dir: /root/agentic-app
     entrypoint: ["/bin/bash", "-lc", "sleep infinity"]
     volumes:
-      - ${AGENTIC_CODE_DIR:-/Users/louisliu/dev/AI_projects/agentic-app}:/root/agentic-app
+      - ./agentic-app:/root/agentic-app
 
   # 可选：自包含 redis（默认不启动，--profile redis 才起，配合 REDIS_HOST=redis）
   redis:
@@ -371,9 +379,12 @@ networks:
   # sidecar / agentic-app / redis 网络；名字固定，兼容已有容器按服务名接入
   ai-agenic-network:
     name: ai-agenic-network
-  # smart-bot 私有网络：只有 agentic-app 与 smart-bot-agent 加入，sidecar/redis 无法访问 smart-bot
+  # smart-bot 私有网络：只有 agentic-app 与 smart-bot 加入，redis 无法访问 smart-bot
   smartbot-net:
     name: smartbot-net
+  # smart-bot 访问 sidecar /mcp/** 的专用网络：只有 smart-bot 与 mcp-sidecar 加入
+  mcp-bot-net:
+    name: mcp-bot-net
 
 volumes:
   redis-data:

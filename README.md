@@ -40,11 +40,11 @@ MCP_BASE_URL=http://<sidecar-host>:2223/mcp    # Java MCP sidecar
 调试页：直接用浏览器打开 `web/index.html`（纯静态，后端不在 8001 时在 URL 上带 `?ws=ws://host:port`）。
 业务端点只有 WS `/chat`；另有 `/admin/api/*` 四个只读统计接口给大屏用（上传/报告/语音这类 HTTP 接口没有）。
 
-### 整体 Docker 部署（agentic-app + smart-bot-agent + mcp-sidecar）
+### 整体 Docker 部署（agentic-app + smart-bot + mcp-sidecar）
 
 完整栈部署文件统一放在本仓库的 `deploy/` 目录：
 
-- `deploy/docker-compose.yml`：`agentic-app` + `smart-bot-agent` + `mcp-sidecar` + 可选 `redis`
+- `deploy/docker-compose.yml`：`agentic-app` + `smart-bot` + `mcp-sidecar` + 可选 `redis`
 - `deploy/env.docker.example`：三端完整部署 `.env` 模板（复制为 `deploy/.env`）
 - `deploy/Dockerfile`：agentic-app 镜像构建；`deploy/docker-start.sh`：容器启动脚本
 - 三端配置项、部署步骤与排障见 [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md)
@@ -92,7 +92,7 @@ admin_api/             运营后台只读统计（token / overview / intent / co
 agent/loop/            Loop Agent（router / pipeline / agent / domains / runtime / ws_bridge）
 agent/backend.py       Agent 后端开关（AGENT_BACKEND=python|smart-bot）
 agent/smart_bot_config.py  smart-bot 唯一配置源（LLM / MCP / 提示词）
-agent/smart_bot_config_api.py  GET /internal/smart-bot/config：供 smart-bot-agent 定期拉取配置
+agent/smart_bot_config_api.py  GET /internal/smart-bot/config：供 smart-bot 定期拉取配置
 config/                本地配置模板（mcp_servers.yaml / smart_bot_prompt.md；见 config/README.md）
 agent/smart_bot_bridge.py  SMART_BOT agent 服务 WS 桥接（AGENT_BACKEND=smart-bot 时启用）
 agent/scene_control.py UE 场景控制编排（顺序调用，无图引擎）

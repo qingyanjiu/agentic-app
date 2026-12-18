@@ -47,9 +47,23 @@ logs/
 chat_history.db*
 memory_store.json
 memory_store.db
-# smart-bot-agent 容器持久化目录（compose 挂载到 /data/smart-bot，含运行时配置和知识文件）
+# smart-bot 容器持久化目录（compose 挂载到 /data/smart-bot，含运行时配置和知识文件）
 deploy/smart-bot-data/
 
+# --- Docker Compose 测试目录产物（deploy/）---
+# sidecar jar、镜像归档（docker save）、源码发行包和解压后的挂载目录不入库
+deploy/**/*.jar
+deploy/**/*.tar
+deploy/**/*.tar.*
+deploy/**/*.tgz
+deploy/releases/
+deploy/agentic-app/
+deploy/agent-app/
+deploy/smart-bot/
+deploy/smartbot/
+deploy/mcp-sidecar/
+deploy/pi/
+deploy/*-src-*/
 # --- 生成物（报告、文档、图片）---
 *.docx
 *.doc

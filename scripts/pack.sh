@@ -1,20 +1,13 @@
 #!/usr/bin/env bash
-# 打包项目源码：不含 .git、BGE 模型、缓存和运行时产物。
+# 打包项目源码：包含 BGE 意图模型，不含 .git、缓存和运行时产物。
 #
 # 用法：
 #   ./scripts/pack.sh                 # 输出到项目根 agentic-app-src-<时间>.zip
 #   ./scripts/pack.sh /tmp/app.zip    # 指定输出路径
 #
-# 为什么排除模型（92M）：
-#   agent/intent/models/BAAI_bge-small-zh-v1.5/ 是意图分类用的 BGE 权重，
-#   占仓库八成体积，而且是二进制、几乎压不动（91M 压完还是 91M）。
-#   目标机器上按下面任一方式补：
-#     1) 从原环境拷：
-#        scp -r agent/intent/models/BAAI_bge-small-zh-v1.5 \
-#              目标机:项目路径/agent/intent/models/
-#     2) 让 sentence-transformers 自动下载（目标机能访问 huggingface）
-#        代码里的模型名是 "BAAI/bge-small-zh-v1.5"，
-#        本地目录不存在时首次加载会走网络。
+# 说明：
+#   agent/intent/models/BAAI_bge-small-zh-v1.5/ 会随源码包一起分发（约 92M），
+#   目标机挂载解压后的目录即可直接加载，不需要再单独拷模型或联网下载。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -35,10 +28,9 @@ command -v zip >/dev/null 2>&1 || {
 }
 
 # 排除清单。注意 models/、memory/ 里现在是 Python 代码（models/llm.py、memory/session_state.py），
-# 要保留；要排除的只有 agent/intent/models/ 这个权重目录和运行时产物。
+# 要保留；agent/intent/models/ 下的 BGE 权重也要保留并打进包里。
 EXCLUDES=(
     ".git/*"                     # 版本库（含 68M 历史）
-    "agent/intent/models/*"      # BGE 权重 92M
     "*/__pycache__/*"
     "__pycache__/*"
     "*.pyc"
@@ -59,8 +51,21 @@ EXCLUDES=(
     "*.db-*"                     # -wal / -shm / -journal 协调文件
     "memory_store.json"          # 旧的 json 版存储
     "app.log"
-    ".env"                       # 密钥
+    ".env"                       # 根目录密钥
     ".env.*"
+    "deploy/.env"                # Compose 部署密钥（位于 deploy/，不在根目录）
+    "deploy/*.jar"               # sidecar jar
+    "deploy/*.tar"               # 镜像/发行包归档
+    "deploy/*.tar.*"
+    "deploy/*.tgz"
+    "deploy/smart-bot-data/*"    # smart-bot 运行时数据
+    "deploy/releases/*"
+    "deploy/agentic-app/*"
+    "deploy/agent-app/*"
+    "deploy/smart-bot/*"
+    "deploy/smartbot/*"
+    "deploy/pi/*"
+    "deploy/*-src-*/*"
     "global_config.json"
     "*.zip"
 )
@@ -81,7 +86,7 @@ echo "文件数：$(unzip -Z1 "$OUT" | grep -vc '/$')"
 echo
 echo "自检："
 failed=0
-for probe in ".git/" "agent/intent/models/" ".env" "global_config.json" \
+for probe in ".git/" ".env" "deploy/.env" "global_config.json" \
     "memory_store.db" "chat_history.db" "exports/"; do
     if unzip -Z1 "$OUT" | grep -q "^$probe"; then
         echo "  [x] 仍包含 $probe"
@@ -112,7 +117,9 @@ for need in "memory/session_state.py" "memory/chat_store.py" \
     "mcp_client/knowledge_http_client.py" "mcp_client/knowledge_mcp_client.py" \
     "utils/topology_probe.py" "runtime_config.py" \
     "admin_api/config.py" "admin_api/topology.py" "admin_api/ranges.py" \
-    "models/llm.py" "app.py"; do
+    "models/llm.py" "app.py" \
+    "agent/intent/models/BAAI_bge-small-zh-v1.5/config.json" \
+    "agent/intent/models/BAAI_bge-small-zh-v1.5/model.safetensors"; do
     if printf '%s\n' "$LISTING" | grep -qx "$need"; then
         echo "  [ok] 包含 $need"
     else
@@ -121,13 +128,13 @@ for need in "memory/session_state.py" "memory/chat_store.py" \
     fi
 done
 
-# 模型不在包里是预期行为，提示一下
+# BGE 模型必须随源码包一起分发
 echo
-if unzip -Z1 "$OUT" | grep -q "^agent/intent/models/"; then
-    echo "警告：模型被打进去了，检查排除规则" >&2
-    failed=1
+if printf '%s\n' "$LISTING" | grep -q "^agent/intent/models/BAAI_bge-small-zh-v1.5/model.safetensors$"; then
+    echo "  [ok] 包含 BGE 模型"
 else
-    echo "提示：BGE 模型未打包，部署时需单独放置或让它自动下载（见脚本开头注释）"
+    echo "  [x] 缺少 BGE 模型（检查 agent/intent/models/BAAI_bge-small-zh-v1.5）" >&2
+    failed=1
 fi
 
 exit "$failed"
