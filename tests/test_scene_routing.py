@@ -188,6 +188,7 @@ def test_scene_state_question_still_goes_scene():
     for query in (
         "现在场景在第几层",
         "当前楼层是几楼",
+        "当前场景在几楼",
         "场景现在是什么状态",
         "视角状态怎么样",
     ):

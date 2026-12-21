@@ -110,6 +110,16 @@ _WHOLE_BUILDING_RE = re.compile(
 # 明确在说相机视角时，不要用整栋楼规则覆盖用户的视角指令。
 _VIEW_ONLY_RE = re.compile(r"视角|视野|镜头|画面|相机")
 
+# 查询场景当前状态/所在楼层的说法（规则兜底与快通道共用）。
+# 覆盖“现在场景在第几层”“当前场景在几楼”“当前在几楼”“现在在哪层”等口语。
+_SCENE_STATE_QUERY_RE = re.compile(
+    r"第几(?:层|楼)"
+    r"|哪(?:一)?(?:层|楼)"
+    r"|(?:当前|现在|目前|场景|现场).{0,6}(?:楼层|几(?:层|楼))"
+    r"|(?:当前|现在|目前).{0,4}哪(?:一)?(?:层|楼)"
+    r"|场景状态|状态快照|在哪栋|哪(?:一)?栋"
+)
+
 # scene_set_env.env_weather 的合法枚举（运行时优先取 sidecar tools/list 里的 enum，
 # 这里只是兜底，避免 LLM/规则把"雨""雪""晴"这类口语值直接传给 sidecar 被拒）
 _ENV_WEATHER_VALUES = (
@@ -670,7 +680,7 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
             args["floor"] = floor
         return args
 
-    if re.search(r"第几层|当前.{0,3}楼层|现在.{0,4}(在哪|几层)|场景状态|在哪栋", q):
+    if _SCENE_STATE_QUERY_RE.search(q):
         return {"tool": "get_scene_state", "arguments": {}}
     if re.search(r"重置视角|复位|默认视角|初始视角|回到默认全景", q):
         return {"tool": "scene_reset_view", "arguments": {}}

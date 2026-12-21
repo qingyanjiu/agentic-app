@@ -507,6 +507,17 @@ def test_status_query_calls_get_scene_state_once():
     assert len(state_calls) == 1
 
 
+def test_status_query_colloquial_floor_phrasing():
+    """“当前场景在几楼”也要识别为查状态，不能落成操作追问。"""
+    client = FakeSceneClient(action_result="场景页面已就绪，当前位于 3 楼，楼栋：科研办公楼。")
+    graph = build_scene_control_graph(client, llm=None)
+
+    final = run(graph.ainvoke(_input("当前场景在几楼？")))
+
+    assert [c[0] for c in client.calls].count("get_scene_state") == 1
+    assert answers_of(final)[0] == "场景页面已就绪，当前位于 3 楼，楼栋：科研办公楼。"
+
+
 def test_rule_fallback_missing_tag_asks():
     client = FakeSceneClient()
     graph = build_scene_control_graph(client, llm=None)

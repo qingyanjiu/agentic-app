@@ -53,7 +53,7 @@ def payload_floor(payload: dict) -> Optional[str]:
 
 
 def parse_scene_floor(raw: Any) -> Optional[str]:
-    """从 get_scene_state 的返回里取当前楼层（兼容 dict / JSON 文本）。"""
+    """从 get_scene_state 的返回里取当前楼层（兼容 dict / JSON 文本 / 中文句子）。"""
     data = raw
     if not isinstance(data, dict):
         text = str(raw or "")
@@ -65,7 +65,20 @@ def parse_scene_floor(raw: Any) -> Optional[str]:
                 r"\s*[:：]\s*(-?\d+)",
                 text,
             )
-            return floor_label(match.group(1)) if match else None
+            if match:
+                return floor_label(match.group(1))
+            # sidecar 的 get_scene_state 返回中文句子：
+            # “当前位于 3 楼” / “当前位于 B1” / “当前显示整栋楼”
+            cn_match = re.search(
+                r"当前(?:位于|在)\s*(-?\d+)\s*楼"
+                r"|当前位于\s*(B1)"
+                r"|当前显示\s*(整栋楼)",
+                text,
+            )
+            if not cn_match:
+                return None
+            value = next((g for g in cn_match.groups() if g), None)
+            return floor_label(value) if value else None
     if not isinstance(data, dict):
         return None
     for key in _SCENE_FLOOR_KEYS:
