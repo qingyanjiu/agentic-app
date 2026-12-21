@@ -126,6 +126,7 @@ python tools/eval_intent.py                  # 意图识别评测门禁（分级
 | [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md) | 三端整体 Docker 部署、env.docker.example 与配置说明 |
 | [`deploy/安全配置说明.md`](deploy/安全配置说明.md) | 令牌/密钥等安全配置清单、两边一致性、连接故障对照与上线检查 |
 | [`docs/Skill与MCP添加说明.md`](docs/Skill与MCP添加说明.md) | Skill 添加方式，以及 MCP server 的插件类配置与生效方式 |
+| [`docs/对话机器人集成说明.md`](docs/对话机器人集成说明.md) | 对话机器人原生组件与 iframe + `embed.js` 两种集成方式、鉴权与 `tf_park_ue` 示例 |
 | [`docs/Java-MCP接口清单与模拟返回格式.md`](docs/Java-MCP接口清单与模拟返回格式.md) | MCP 工具与字段口径 |
 | [`docs/UE场景控制接入说明.md`](docs/UE场景控制接入说明.md) | 场景工具清单与 UE 侧对接 |
 | [`docs/前端对接-设备清单事件.md`](docs/前端对接-设备清单事件.md) | `list` 事件与前端渲染契约 |
