@@ -169,6 +169,8 @@ function removeTypingIndicator() {
 // 当前流式回答的气泡（AI）与原始文本缓冲
 let currentAiBubble = null;
 let currentAiRaw = '';
+// 上一个 list 卡片的标题：紧随其后的 ask 若与标题相同，不再重复渲染一个气泡
+let lastListTitle = '';
 
 function ensureAiBubble() {
     if (!currentAiBubble) {
@@ -220,6 +222,7 @@ function finishAiBubble() {
 // 文本 answer 里也带着逐行明细（兼容还没升级的前端）：如果当前气泡正好是
 // 那段清单，直接丢掉气泡只留卡片，避免同一份内容显示两遍。
 function renderEntityList(d) {
+    lastListTitle = (d.title || '').trim();
     if (currentAiBubble && currentAiRaw.trim()) {
         if (currentAiRaw.trim().startsWith(d.title || '')) {
             currentAiBubble.remove();
@@ -475,13 +478,19 @@ function handleCustomEvent(d) {
             appendAiText(d.content || '');
             clearStatus();
             break;
-        case 'ask':
+        case 'ask': {
             // 多轮追问：作为独立回答气泡展示
             finishAiBubble();
             removeTypingIndicator();
-            if (d.question) appendAiText(d.question);
+            const question = (d.question || '').trim();
+            // 上一条 list 卡片的标题已经展示了同一句追问时，不再重复一个气泡
+            if (question && question !== lastListTitle) {
+                appendAiText(d.question);
+            }
+            lastListTitle = '';
             finishTurn();
             break;
+        }
         case 'intent_desc':
             setStatus('正在理解你的需求…');
             break;
@@ -514,6 +523,7 @@ function finishTurn() {
     finishAiBubble();
     removeTypingIndicator();
     clearStatus();
+    lastListTitle = '';
     turnActive = false;
     updateComposerState();
     // 业务快捷入口只在智能体模式；场景入口在 agent / loop 都恢复，方便连续测试

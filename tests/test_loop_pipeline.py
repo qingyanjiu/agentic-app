@@ -69,6 +69,20 @@ def test_l1_direct_hit_answers_without_loop():
     assert loop.calls == []          # 没有走 loop
 
 
+def test_action_query_refused_before_l2():
+    """操作类话术即使没路由方案，也不能交给 L2 选工具（2026-12-11）。"""
+    loop = _FakeLoop()
+    pipeline = _pipeline(None, loop=loop)
+
+    result = asyncio.run(pipeline.handle("帮我把这条告警处理掉", Session()))
+
+    assert result.stop_reason == "answered"
+    assert result.level == "L1"
+    assert result.domain == "other"
+    assert "暂不支持" in result.text
+    assert loop.calls == []          # 没有走 L2
+
+
 def test_missing_param_asks_and_sets_pending():
     plan = RoutePlan(level="L1", domain="device_query", tool="device_query__detail",
                      args={"query": "查设备详情"}, missing=["device_keyword"], confidence=0.9)

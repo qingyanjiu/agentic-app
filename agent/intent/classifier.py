@@ -239,6 +239,12 @@ def should_route_scene(info: dict, query: str) -> bool:
     # 明确场景动作 / 查看场景对象 → 场景（不要求场景分过阈值）
     if _SCENE_STRONG_CUES.search(text) or _SCENE_VIEW_CUES.search(text):
         return True
+    # 操作类话术已被分类器判 other（系统只查不控）：除非上面命中明确的
+    # 场景动作，否则禁止走向量兜底。场景中心向量对「处理掉 / 关闭」这类
+    # 词很敏感，「帮我把这条告警处理掉」曾因 scene_score 过阈值被送进
+    # 场景图，再被 scene_resolve 当成设备线索查全表（2026-12-11）。
+    if info.get("action_blocked"):
+        return False
     return should_route_scene_by_vector(info)
 
 

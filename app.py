@@ -49,7 +49,7 @@ import asyncio
 
 # 新增：人员态势/安防态势/食堂管理/车辆态势/信息发布/能源态势/会议管理意图识别相关导入
 # classify_security_sub_type：安防态势子类型（event_type）判定，供安防 handler 追问/兜底使用
-from agent.intent import is_scene_control_intent, has_strong_scene_cue, classify_intent_with_scene, should_route_scene, classify_intent, classify_security_sub_type, PersonStatusHandler, SecurityStatusHandler, CanteenStatusHandler, VehicleStatusHandler, InformationStatusHandler, EnergyStatusHandler, MeetingStatusHandler, EmergencyFireHandler, EmergencyPerimeterHandler, DeviceStatusHandler, CompositiveOverviewHandler, TwinsInspectionHandler, DeviceQueryHandler
+from agent.intent import is_scene_control_intent, has_strong_scene_cue, is_action_query, classify_intent_with_scene, should_route_scene, classify_intent, classify_security_sub_type, PersonStatusHandler, SecurityStatusHandler, CanteenStatusHandler, VehicleStatusHandler, InformationStatusHandler, EnergyStatusHandler, MeetingStatusHandler, EmergencyFireHandler, EmergencyPerimeterHandler, DeviceStatusHandler, CompositiveOverviewHandler, TwinsInspectionHandler, DeviceQueryHandler
 from graph.person_status_langgraph import build_person_status_graph, load_person_status_tools
 from graph.security_status_langgraph import build_security_status_graph, load_security_tools
 from graph.canteen_status_langgraph import build_canteen_status_graph, load_canteen_tools
@@ -2876,6 +2876,23 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
                 await websocket.send_text(json.dumps({
                     "event": "custom",
                     "data": {"type": "done"}
+                }, ensure_ascii=False))
+                continue
+
+            # 情况 1.45：操作类话术（只查不控）——分类器已判 other，
+            # 不让它进旧管线重新选工具，直接礼貌拒绝。
+            # 2026-12-11：线上「帮我把这条告警处理掉」被判 other 后仍进场景/
+            # 设备解析，回了 579 台设备候选；这里加硬短路。
+            elif top_intent == "other" and is_action_query(query):
+                await websocket.send_text(json.dumps({
+                    "event": "custom",
+                    "data": {
+                        "type": "answer",
+                        "content": "我现在只支持园区数据查询，暂不支持处理告警、预定会议室或控制设备等操作。",
+                    },
+                }, ensure_ascii=False))
+                await websocket.send_text(json.dumps({
+                    "event": "custom", "data": {"type": "done"}
                 }, ensure_ascii=False))
                 continue
 

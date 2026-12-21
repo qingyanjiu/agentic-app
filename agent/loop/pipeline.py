@@ -107,6 +107,27 @@ class ChatPipeline:
 
         # ---------- L2：交给 loop ----------
         if plan is None:
+            # 只查不控：操作类话术即使分类为 other，也不能交给 L2 选工具。
+            # 与 app.py 的 other 短路保持一致（2026-12-11）。
+            try:
+                from agent.intent.classifier import is_action_query
+
+                if is_action_query(query):
+                    text = (
+                        "我现在只支持园区数据查询，暂不支持处理告警、"
+                        "预定会议室或控制设备等操作。"
+                    )
+                    session.add_turn(query, text)
+                    return PipelineResult(
+                        text=text,
+                        level="L1",
+                        stop_reason="answered",
+                        domain="other",
+                    )
+            except Exception:
+                logger.warning(
+                    "[pipeline] 操作话术拦截判定失败，继续走 L2", exc_info=True
+                )
             return await self._run_loop(
                 query, session, cancel, level="L2", on_event=on_event
             )
