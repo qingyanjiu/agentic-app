@@ -187,6 +187,12 @@ class ChatClient:
             return Completion(content=await self._chat_ollama(prompt))
         return Completion(content=await self._chat_openai(prompt))
 
+    async def aclose(self) -> None:
+        """关闭懒建的 HTTP 客户端；供短生命周期调用方释放连接。"""
+        if self._client is not None:
+            await self._client.close()
+            self._client = None
+
     async def astream(self, prompt: str) -> AsyncIterator[str]:
         """流式返回文本增量（KB 问答这类要边生成边上屏的场景用）。
 

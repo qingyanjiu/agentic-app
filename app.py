@@ -267,6 +267,8 @@ async def startup():
     except Exception as exc:  # 探活起不来不影响对话
         logger.warning(f"[startup] 逐跳探活初始化失败（忽略）: {exc}")
     logger.info("[startup] 开始预加载意图识别模型...")
+    # 注意：BGE 分类器不是 python loop 专用，smart-bot 的 L1 模块路由、
+    # 场景意图分流也复用同一份模型，因此两套后端都保留预加载。
     from agent.intent import get_classifier
     await get_classifier()
     logger.info("[startup] 意图识别模型预加载完成")
@@ -276,7 +278,12 @@ async def startup():
     # 必须在首次构建 pipeline 之前完成：loop 的 system prompt 里的工具概览是
     # LoopAgent 构造时固化的，晚到的工具进不去。失败只告警，只用显式工具。
     # 出问题可以用 LOOP_DISCOVER=0 一键退回（只保留手写的 14 个工具）。
-    if os.getenv("LOOP_DISCOVER", "1").strip().lower() not in ("0", "false", "off", "no"):
+    # smart-bot 后端不走 agent/loop，启动时不做这项 python-only 预热。
+    from agent.backend import is_smart_bot_backend, should_warm_python_discovery
+
+    if is_smart_bot_backend():
+        logger.info("[startup] Agent 后端为 smart-bot，跳过 python loop 工具发现预热")
+    elif should_warm_python_discovery():
         try:
             from agent.loop.discover import warm_discovered
 

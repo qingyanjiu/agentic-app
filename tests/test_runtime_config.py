@@ -40,7 +40,20 @@ def cfg(tmp_path, monkeypatch):
 # ============================================================
 
 def test_registry_has_expected_items():
-    assert len(rc.SPECS) == 36
+    assert len(rc.SPECS) == 40
+
+
+def test_smart_bot_l1_route_specs_are_configured():
+    assert rc._SPEC_BY_NAME["SMART_BOT_L1_ROUTING"].kind == "bool"
+    assert rc._SPEC_BY_NAME["SMART_BOT_L1_ROUTING"].default == "1"
+    assert rc._SPEC_BY_NAME["SMART_BOT_L1_ROUTE_MAX_SERVERS"].default == "4"
+    assert rc._SPEC_BY_NAME["SMART_BOT_L1_SESSION_MAX_SERVERS"].default == "6"
+    assert rc._SPEC_BY_NAME["SMART_BOT_L1_FALLBACK_SERVERS"].default == ""
+    assert rc.validate("SMART_BOT_L1_ROUTING", "false") == "0"
+    assert rc.validate("SMART_BOT_L1_ROUTE_MAX_SERVERS", "8") == "8"
+    assert rc.validate("SMART_BOT_L1_FALLBACK_SERVERS", "overview, security") == "overview, security"
+    with pytest.raises(rc.ConfigError):
+        rc.validate("SMART_BOT_L1_ROUTE_MAX_SERVERS", "0")
 
 
 def test_registry_names_are_unique():

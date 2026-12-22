@@ -3886,6 +3886,15 @@ class PersonStatusClassifier:
         query_vec = self._encode(query)
         return self._resolve_intent(self._intent_scores(query_vec))
 
+    def classify_candidate_intents(self, query: str) -> dict[str, float]:
+        """一次编码返回全部 13 个业务意图分数，供 L1 模块路由做多标签候选。
+
+        动作类话术返回空字典（与 classify_top_intent 的 other 拦截一致）。
+        """
+        if is_action_query(query):
+            return {}
+        return self._intent_scores(self._encode(query))
+
     def classify_top_intent_with_scene(self, query: str) -> dict:
         """一次编码同时给出业务意图判定与场景控制判定。
 
@@ -4134,6 +4143,13 @@ async def classify_intent(query: str) -> dict:
         "intent": intent,
         "score": score
     }
+
+
+async def classify_candidate_intents(query: str) -> dict[str, float]:
+    """异步版：返回 13 个业务意图全部分数；动作类话术返回空字典。"""
+    classifier = await get_classifier()
+    loop = asyncio.get_event_loop()
+    return await loop.run_in_executor(None, classifier.classify_candidate_intents, query)
 
 
 async def classify_intent_with_scene(query: str) -> dict:

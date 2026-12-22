@@ -26,6 +26,7 @@ def _isolate(monkeypatch, tmp_path):
     prompt = tmp_path / "prompt.md"
     prompt.write_text("你是测试助手。", encoding="utf-8")
     monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(prompt))
+    monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", lambda: [])
 
 
 def test_build_agent_config_uses_same_llm_mcp_and_prompt_sources(monkeypatch, tmp_path):
@@ -198,3 +199,58 @@ def test_stdio_mcp_server_is_passed_to_smart_bot(monkeypatch, tmp_path):
             "timeout": 15.0,
         }
     }
+
+
+def test_available_mcp_server_names_matches_filters(monkeypatch, tmp_path):
+    """可用模块列表与下发配置同口径：排除 direct_client、遵守白名单。"""
+    _isolate(monkeypatch, tmp_path)
+    names = cfg.available_mcp_server_names()
+    assert "scene" not in names
+    assert "knowledge" not in names
+    assert "local" in names
+    assert "devicequery" in names
+    assert "overview" in names
+
+    monkeypatch.setenv("SMART_BOT_MCP_SERVERS", "local,overview")
+    assert cfg.available_mcp_server_names() == ("local", "overview")
+
+
+def test_available_mcp_server_names_uses_runtime_json(monkeypatch, tmp_path):
+    import json
+
+    _isolate(monkeypatch, tmp_path)
+    monkeypatch.delenv("SMART_BOT_MCP_SERVERS", raising=False)
+    monkeypatch.setenv(
+        "MCP_SERVERS_JSON",
+        json.dumps(
+            {
+                "mcp_servers": {
+                    "local": {"url": "/personStatus"},
+                    "scene": {"url": "/scene", "direct_client": True},
+                }
+            }
+        ),
+    )
+    assert cfg.available_mcp_server_names() == ("local",)
+
+
+def test_build_agent_config_includes_uploaded_skills(monkeypatch, tmp_path):
+    """上传的 agent 级 skill 随配置一起下发给 smart-bot。"""
+    _isolate(monkeypatch, tmp_path)
+    skills = [
+        {
+            "name": "device-query-guide",
+            "description": "查询设备台账口径",
+            "version": 3,
+            "revision": "rev-3",
+            "files": [
+                {
+                    "path": "SKILL.md",
+                    "content": "---\nname: device-query-guide\ndescription: 查询设备台账口径\n---\n",
+                    "encoding": "utf8",
+                }
+            ],
+        }
+    ]
+    monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", lambda: skills)
+    assert cfg.build_agent_config()["skills"] == skills

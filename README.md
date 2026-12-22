@@ -3,7 +3,7 @@
 面向智慧园区的**多域问答智能体后端**：自然语言提问 → 意图识别 → 调 MCP（Java sidecar）拿数据 →
 模板或模型组织成人话，通过 WebSocket 流式返回；同时承载 UE 3D 场景控制的下发通道。
 
-> **架构细节、协议契约、环境变量、已知限制：见 [`docs/架构文档.md`](docs/架构文档.md)（唯一入口文档）。**
+> **总体架构、流程与设计思路见 [`docs/架构文档.md`](docs/架构文档.md)；各核心功能细节拆到独立文档，完整索引见 [`docs/README.md`](docs/README.md)。**
 >
 > 当前分支 `feature/loop-only`：已经**彻底移除 LangChain / LangGraph**——
 > 13 张业务图、报告生成（gen_doc）、语音链路、旧记忆持久化均已删除；
@@ -14,8 +14,10 @@
 - **13 个业务域**：人员态势、安防态势、食堂、车辆、信息发布、能源、会议、消防、周界、孪生巡检、
   设备查询（台账口径）、设备状态、综合概览；69 个子类型。
 - **两级通道（仅 `AGENT_BACKEND=python`）**：L1 预路由命中 → 不调模型直接答（模板 + 结构化清单）；
-  L2 loop agent → 模型自选工具、多轮调用，全程流式。切到 `smart-bot` 后端时没有 L1/L2，
-  全部交给 SMART_BOT agent 服务（见下）。
+  L2 loop agent → 模型自选工具、多轮调用，全程流式。切到 `smart-bot` 后端时没有 python 的
+  L1/L2 直出链路，业务问答交给 SMART_BOT agent 服务；smart-bot 在调用前启用 L1 模块路由
+  （正则 + BGE 多标签 + LLM 兜底），只收敛每轮 MCP 工具面、不直出答案，见
+  [`docs/L1模块路由与工具面设计.md`](docs/L1模块路由与工具面设计.md)。
 - **场景控制**：20 个场景动作（切楼层、看监控、改天气、防区布防…），设备名自动解析成点位 tag。
 - **结构化清单**：设备列表由工具层产出 `list` 事件，不经模型改写。
 - **运营统计**：四张埋点表（token 用量 / 每轮时长 / 每次工具调用 / 在线连接采样），
@@ -78,11 +80,14 @@ SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（
 `SMART_BOT_SYSTEM_PROMPT_FILE` > `config/smart_bot_prompt.md`（见 `config/README.md`）。
 `AGENT_BACKEND` / `SMART_BOT_AGENT_URL` 在后台运行时配置（`/admin/api/config`）里也能改，下一轮生效；
 模型/MCP/提示词改动在 agent 下一次拉取（默认 ≤30 秒）后生效。只影响业务问答，`mode=kb`、场景控制、
-历史落盘、埋点与运营后台不变。**`smart-bot` 后端不经过本仓库的意图分类 / L1 预路由 / 槽位抽取 /
-13 域工具**；在 loop 槽位分流前统一执行前置过滤（`agent/query_filter.py`，规则与固定回复写在代码里，
-python 与 smart-bot 共用；命中直接返回固定话术、不调用 agent、不落历史），未命中的语义范围/超范围拒答
-由系统提示词约束（smart-bot 写在 `config/smart_bot_prompt.md`）；场景 `/mcp/scene` 与
-知识库直连仍在本仓库。能力对照、配置说明和限制见 `docs/架构文档.md` 5.5（重点 5.5.2、5.5.6）。
+历史落盘、埋点与运营后台不变。`smart-bot` 后端不使用 python 的 L1 直出 / 槽位抽取 / 13 域工具；
+`agent/smart_bot_routing.py` 的 L1 模块路由（正则 + 现有 BGE 多标签 + LLM 兜底）只选择本轮候选
+MCP 模块并收敛 smart-bot 的工具面，不直出答案，设计见
+[`docs/L1模块路由与工具面设计.md`](docs/L1模块路由与工具面设计.md)。在 loop 槽位分流前统一执行
+前置过滤（`agent/query_filter.py`，规则与固定回复写在代码里，python 与 smart-bot 共用；命中直接
+返回固定话术、不调用 agent、不落历史），未命中的语义范围/超范围拒答由系统提示词约束（smart-bot
+写在 `config/smart_bot_prompt.md`）；场景 `/mcp/scene` 与知识库直连仍在本仓库。当前能力对照、
+配置说明和限制见 `docs/架构文档.md` 5.5（重点 5.5.2、5.5.6）。
 
 ## 目录速览
 
@@ -115,14 +120,16 @@ python tools/eval_intent.py                  # 意图识别评测门禁（分级
 ## 打包
 
 ```bash
-./scripts/pack.sh                # 输出 agentic-app-src-<时间>.zip，不含 .git / BGE 权重 / 缓存
+./scripts/pack.sh                # 输出 agentic-app-src-<时间>.zip，含 BGE 模型，不含 .git / 缓存 / 部署产物
 ```
 
 ## 文档
 
 | 文档 | 用途 |
 |---|---|
-| [`docs/架构文档.md`](docs/架构文档.md) | 架构、协议、环境变量、已知限制（**先看这个**） |
+| [`docs/README.md`](docs/README.md) | 文档索引：总体文档与各核心功能文档入口 |
+| [`docs/架构文档.md`](docs/架构文档.md) | 总体架构、流程与设计思路（**先看这个**） |
+| [`docs/L1模块路由与工具面设计.md`](docs/L1模块路由与工具面设计.md) | smart-bot L1 候选模块路由（正则 + BGE + LLM 兜底）、会话工具范围与协议（已实现） |
 | [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md) | 三端整体 Docker 部署、env.docker.example 与配置说明 |
 | [`deploy/安全配置说明.md`](deploy/安全配置说明.md) | 令牌/密钥等安全配置清单、两边一致性、连接故障对照与上线检查 |
 | [`docs/Skill与MCP添加说明.md`](docs/Skill与MCP添加说明.md) | Skill 添加方式，以及 MCP server 的插件类配置与生效方式 |

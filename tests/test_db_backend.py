@@ -109,8 +109,8 @@ def test_sqlite_paths_by_kind(monkeypatch):
 TABLES = list(models.Base.metadata.sorted_tables)
 
 
-def test_seven_tables_registered():
-    """7 张表：对话历史 2 + 埋点 4 + 运行时配置 1。
+def test_eight_tables_registered():
+    """8 张表：对话历史 2 + 埋点 4 + 运行时配置 1 + smart-bot skill 1。
 
     探活样本（原 `t_topology_probe`）自 2026-12-15 起存进程内存环形缓冲
     （`memory/topology_store.py`），不再占用数据库表。
@@ -124,6 +124,7 @@ def test_seven_tables_registered():
         "t_token_usage",
         "t_conn_sample",
         "t_runtime_config",
+        "t_smart_bot_skill",
     }
     assert "t_topology_probe" not in names
 
@@ -188,6 +189,7 @@ def _sources() -> dict[str, str]:
     import admin_api.connections, admin_api.intent, admin_api.overview, admin_api.token
     import memory.chat_event_store, memory.chat_store, memory.connection_store
     import memory.intent_usage_store, memory.runtime_config_store
+    import memory.smart_bot_skill_store
     import memory.token_usage_store, memory.topology_store
 
     modules = [
@@ -202,6 +204,7 @@ def _sources() -> dict[str, str]:
         memory.connection_store,
         memory.topology_store,
         memory.runtime_config_store,
+        memory.smart_bot_skill_store,
     ]
     return {module.__name__: inspect.getsource(module) for module in modules}
 

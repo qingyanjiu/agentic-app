@@ -63,6 +63,7 @@ def _isolate(tmp_path, monkeypatch):
     monkeypatch.delenv("AGENT_BACKEND", raising=False)
     monkeypatch.delenv("SMART_BOT_MCP_SERVERS", raising=False)
     monkeypatch.delenv("SMART_BOT_SYSTEM_PROMPT_FILE", raising=False)
+    monkeypatch.setenv("SMART_BOT_L1_ROUTING", "0")
     monkeypatch.setenv("CHAT_DB_PATH", str(tmp_path / "chat.db"))
     monkeypatch.setenv("LLM_TYPE", "openai")
     monkeypatch.setenv("LLM_BASE_URL", "https://llm.test/v1")
@@ -320,3 +321,95 @@ def test_bridge_does_not_filter_blocked_query(tmp_path, monkeypatch):
     ws, handled = asyncio.run(scenario())
     assert handled is True
     assert _commands(ws.frames) == [{"type": "answer", "content": "ok"}]
+
+
+def test_route_fields_are_sent_when_l1_matches(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    monkeypatch.setenv("SMART_BOT_L1_ROUTING", "1")
+    from agent.smart_bot_routing import RouteDecision
+
+    async def fake_route(query):
+        assert query == "查张三门禁记录，再统计食堂消费"
+        return RouteDecision(
+            ("security_status", "canteen_status"),
+            ("security", "canteen"),
+            ("overview",),
+            {"security_status": 0.8, "canteen_status": 0.76},
+            "matched",
+            6,
+        )
+
+    monkeypatch.setattr(smart_bot_bridge, "route_query", fake_route)
+    received: list[dict] = []
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "done", "stop_reason": "answered", "text": "ok"}))
+
+    async def scenario():
+        async with _pi_service(script, received) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            ws = FakeWebSocket()
+            await smart_bot_bridge.handle_chat(
+                ws, "查张三门禁记录，再统计食堂消费", "u1", "s1", "loop"
+            )
+        return ws
+
+    asyncio.run(scenario())
+    frame = received[0]
+    assert frame["candidate_servers"] == ["security", "canteen"]
+    assert frame["fallback_servers"] == ["overview"]
+    assert frame["scope_max_servers"] == 6
+
+
+def test_route_fields_send_empty_candidates_on_no_match(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    monkeypatch.setenv("SMART_BOT_L1_ROUTING", "1")
+    from agent.smart_bot_routing import RouteDecision
+
+    async def fake_route(query):
+        return RouteDecision((), (), ("overview",), {}, "no_match", 6)
+
+    monkeypatch.setattr(smart_bot_bridge, "route_query", fake_route)
+    received: list[dict] = []
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "done", "stop_reason": "answered", "text": "ok"}))
+
+    async def scenario():
+        async with _pi_service(script, received) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            ws = FakeWebSocket()
+            await smart_bot_bridge.handle_chat(ws, "随便聊聊", "u1", "s1", "loop")
+
+    asyncio.run(scenario())
+    frame = received[0]
+    assert frame["candidate_servers"] == []
+    assert frame["fallback_servers"] == ["overview"]
+    assert frame["scope_max_servers"] == 6
+
+
+def test_route_fields_are_omitted_when_l1_omits(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    monkeypatch.setenv("SMART_BOT_L1_ROUTING", "1")
+    from agent.smart_bot_routing import RouteDecision
+
+    async def fake_route(query):
+        return RouteDecision((), (), (), {}, "classifier_error", 6)
+
+    monkeypatch.setattr(smart_bot_bridge, "route_query", fake_route)
+    received: list[dict] = []
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "done", "stop_reason": "answered", "text": "ok"}))
+
+    async def scenario():
+        async with _pi_service(script, received) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            ws = FakeWebSocket()
+            await smart_bot_bridge.handle_chat(ws, "问", "u1", "s1", "loop")
+
+    asyncio.run(scenario())
+    frame = received[0]
+    assert "candidate_servers" not in frame
+    assert "fallback_servers" not in frame
+    assert "scope_max_servers" not in frame

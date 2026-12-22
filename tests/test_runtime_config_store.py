@@ -53,7 +53,7 @@ def _tables(path) -> set[str]:
 # ============================================================
 
 def test_ensure_table_creates_all_main_tables(db_path):
-    """main 库一次建齐 5 张表：配置 + 四张埋点。
+    """main 库一次建齐 6 张表：配置 + 四张埋点 + smart-bot skill。
 
     改造前每个 store 各自 `executescript` 建自己的表，同一库里有 5 份 DDL；
     现在统一走 `db/database.py` 的 `init_schema`，两方言共用一份模型，
@@ -66,6 +66,7 @@ def test_ensure_table_creates_all_main_tables(db_path):
         "t_token_usage",
         "t_intent_call",
         "t_conn_sample",
+        "t_smart_bot_skill",
     }
     # 对话历史是另一个 kind（SQLite 下是独立文件），不能顺手建到 main 库里
     assert "chat_messages" not in _tables(db_path)

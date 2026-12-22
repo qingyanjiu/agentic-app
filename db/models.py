@@ -196,3 +196,34 @@ class RuntimeConfig(Base):
     name = Column(String(64), primary_key=True)
     value = Column(Text, nullable=False, default="")
     updated_at = Column(String(19), nullable=False, default=now_str)
+
+# ============================================================
+# smart-bot agent 级 skills
+# ============================================================
+
+
+class SmartBotSkill(Base):
+    """smart-bot agent 级 skill 的上传元数据与文件内容。
+
+    文件存放在 agentic-app 的数据库里（`files_json`），由 smart-bot 拉取配置时
+    写入自己的 `<agentDir>/skills/<name>/`。不依赖共享宿主机目录，agentic-app
+    与 smart-bot 可以部署在不同主机。
+
+    - `name` 是 `SKILL.md` frontmatter 的唯一标识，同时作为 smart-bot 落盘目录名；
+    - `version` 每次覆盖上传递增；`zip_sha256` 记录原始上传包 hash；
+    - `files_json` 保存规范化后的相对路径和内容（文本 utf8 / 其它 base64）。
+    """
+
+    __tablename__ = "t_smart_bot_skill"
+
+    name = Column(String(64), primary_key=True)
+    description = Column(Text, nullable=False, default="")
+    files_json = Column(Text, nullable=False, default="[]")
+    revision = Column(String(64), nullable=False, default="")
+    original_filename = Column(String(255), nullable=False, default="")
+    zip_sha256 = Column(String(64), nullable=False, default="")
+    zip_size = Column(Integer, nullable=False, default=0)
+    version = Column(Integer, nullable=False, default=1)
+    uploaded_by = Column(String(64), nullable=False, default="")
+    created_at = Column(String(19), nullable=False, default=now_str)
+    updated_at = Column(String(19), nullable=False, default=now_str)

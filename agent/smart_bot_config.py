@@ -16,6 +16,8 @@ pi 仓库单独配置模型、MCP 或提示词。配置来源优先级：数据�
   直连）；可用运行时配置 `SMART_BOT_MCP_SERVERS=name1,name2` 只暴露部分 server，留空 = 全部业务 server。
 - `system_prompt`：业务口径提示词，优先取运行时配置 `SMART_BOT_SYSTEM_PROMPT` 文本；为空再读
   `SMART_BOT_SYSTEM_PROMPT_FILE`（相对项目根解析）或默认 `config/smart_bot_prompt.md`。
+- `skills`：管理员在配置页上传的 agent 级 skill 列表（名称、描述、规范化文件内容）；smart-bot
+  拉取后写入自己的 `<agentDir>/skills/<name>/`，并只清理自己上次下发的目录。
 
 返回内容带密钥（模型 api_key、MCP Authorization），由 agent 服务通过 `GET /internal/smart-bot/config`
 定期拉取；agent 服务不落明文到 models.json / mcp.json（用环境变量引用）。
@@ -27,6 +29,7 @@ import os
 from typing import Any
 
 import runtime_config
+from memory import smart_bot_skill_store
 from mcp_client.mcp_config import load_servers, servers_file_path
 from models.llm import build_model_config
 
@@ -66,7 +69,16 @@ def build_agent_config() -> dict[str, Any]:
         },
         "mcp_servers": servers,
         "system_prompt": prompt,
+        "skills": _build_skills(),
     }
+
+
+def _build_skills() -> list[dict[str, Any]]:
+    """读取管理员上传的 agent 级 skills，随配置一起下发给 smart-bot。"""
+    try:
+        return smart_bot_skill_store.config_skills()
+    except Exception as exc:
+        raise SmartBotConfigError(f"读取 smart-bot skill 配置失败: {exc}") from exc
 
 
 def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:
@@ -152,3 +164,9 @@ def _load_system_prompt() -> str:
     if not text:
         raise SmartBotConfigError(f"提示词文件为空（{path}）")
     return text
+
+
+def available_mcp_server_names() -> tuple[str, ...]:
+    """按与 build_agent_config 相同的过滤口径返回允许下发给 smart-bot 的 server 名。"""
+    timeout = runtime_config.get_float("MCP_CALL_TIMEOUT", 15.0)
+    return tuple(_build_mcp_servers(timeout).keys())

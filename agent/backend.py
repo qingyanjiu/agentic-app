@@ -48,6 +48,18 @@ def is_smart_bot_backend() -> bool:
     return active_backend() == SMART_BOT_BACKEND
 
 
+def should_warm_python_discovery() -> bool:
+    """启动时是否执行 python loop 的 MCP 工具发现预热。
+
+    smart-bot 后端不经过 agent/loop，启动时不需要连 MCP 做 devicequery 发现；
+    该预热只在 python 后端且 LOOP_DISCOVER 未关闭时执行。
+    """
+    if is_smart_bot_backend():
+        return False
+    raw = (os.getenv("LOOP_DISCOVER") or "1").strip().lower()
+    return raw not in ("0", "false", "off", "no")
+
+
 def describe() -> str:
     """启动日志用的一行描述。"""
     backend = active_backend()

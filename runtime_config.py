@@ -289,6 +289,28 @@ SPECS: tuple[Spec, ...] = (
         note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md；下一次拉取生效",
         multiline=True,
     ),
+    Spec(
+        "SMART_BOT_L1_ROUTING", "smart-bot L1 模块路由", "Agent 后端", "bool",
+        desc="按问题意图选择候选 MCP 模块并收敛 smart-bot 每轮工具面",
+        default="1",
+        note="关闭后不下发路由字段，smart-bot 使用全部已配置 MCP server（旧行为）",
+    ),
+    Spec(
+        "SMART_BOT_L1_ROUTE_MAX_SERVERS", "L1 单轮模块上限", "Agent 后端", "int",
+        desc="L1 每轮最多选出的候选 MCP server 数",
+        unit="个", default="4", min=1, max=20, step=1,
+    ),
+    Spec(
+        "SMART_BOT_L1_SESSION_MAX_SERVERS", "L1 会话模块上限", "Agent 后端", "int",
+        desc="smart-bot 会话累积保留的 MCP server 上限，通过 turn 帧 scope_max_servers 下发",
+        unit="个", default="6", min=1, max=20, step=1,
+    ),
+    Spec(
+        "SMART_BOT_L1_FALLBACK_SERVERS", "L1 兜底模块", "Agent 后端", "text",
+        desc="无候选且无会话范围时使用的 MCP server（逗号分隔）；留空不使用兜底",
+        default="",
+        note="留空 = 不启用兜底；无候选且无会话范围时不暴露 MCP 工具；只保留已配置且允许下发的 server",
+    ),
     # ---------- 五之三、业务 MCP 配置 ----------
     Spec(
         "MCP_BASE_URL", "MCP 服务地址", "MCP 配置", "text",
@@ -685,7 +707,7 @@ def _shown_value(spec: Spec, current: str) -> str:
     """快照里给页面看的当前值。
 
     没配（或配成空）时回落到出厂默认，页面上不会出现空输入框：
-    - `enum`：RadioGroup 一个都不亮，看着像坏了
+    - `bool` / `enum`：页面上需要看到当前默认开关/选项
     - `int` / `float`：空着没人知道该填多少，先给一个数
 
     这只是展示值：`overridden` 仍然按真实覆盖状态给，用户不动就不会提交，
@@ -696,7 +718,8 @@ def _shown_value(spec: Spec, current: str) -> str:
     """
     if current:
         return current
-    if spec.kind in ("enum", "int", "float") and spec.default:
+    if spec.kind in ("bool", "enum", "int", "float") and spec.default:
+        return spec.default
         return spec.default
     return ""
 

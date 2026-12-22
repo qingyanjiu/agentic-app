@@ -7,7 +7,9 @@
 提问（客户端 → agent 服务，每轮一条连接只发 turn）：
 
     {"type": "turn", "user_id": "...", "session_id": "...", "query": "...",
-     "mode": "loop", "history": [{"role": "user|assistant", "content": "..."}]}
+     "mode": "loop", "history": [...],
+     "candidate_servers": ["security"], "fallback_servers": ["overview"],
+     "scope_max_servers": 6}
 
 - 模型、业务 MCP 列表/密钥/超时、系统提示词都以 agentic-app 的配置为唯一来源（数据库运行时配置
   优先于 `.env` 指定的 `MCP_SERVERS_FILE` / `SMART_BOT_SYSTEM_PROMPT_FILE`，默认模板在 `config/`），
@@ -69,6 +71,7 @@ from typing import Any
 from websockets.asyncio.client import connect as ws_connect
 
 from memory.chat_store import get_store
+from agent.smart_bot_routing import route_query
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +188,18 @@ async def handle_chat(
         except Exception:  # _load_history 内部已兜底，这里再保险一层
             history = []
 
+        route_fields: dict[str, Any] = {}
+        try:
+            decision = await route_query(query)
+        except Exception as exc:
+            logger.warning(f"[smart-bot] L1 模块路由异常，按全量工具处理: {exc}")
+        else:
+            if decision.send_fields:
+                route_fields["candidate_servers"] = list(decision.servers)
+                if decision.fallback_servers:
+                    route_fields["fallback_servers"] = list(decision.fallback_servers)
+                route_fields["scope_max_servers"] = decision.session_max_servers
+
         url = agent_service_url()
         connect_kwargs: dict[str, Any] = {"open_timeout": CONNECT_TIMEOUT}
         ws_token = (os.getenv("SMART_BOT_CONFIG_TOKEN") or "").strip()
@@ -201,6 +216,7 @@ async def handle_chat(
                             "query": query,
                             "mode": payload_mode or "loop",
                             "history": history,
+                            **route_fields,
                         },
                         ensure_ascii=False,
                     )
