@@ -750,13 +750,13 @@ def _rule_based_plan(query: str, tool_map: dict) -> Optional[dict]:
     # 带动词：「画一下张三的轨迹」「看张三的轨迹」
     person_track = re.search(
         r"(?:画|绘制|回放|展示|显示|打开|调出|查看|看看|看一下|看下|看)"
-        r"\s*(?:一下|下)?\s*([\u4e00-\u9fa5]{2,4}?)\s*(?:的)?\s*(?:人员)?轨迹",
+        r"\s*(?:一下|下)?\s*([\u4e00-\u9fa5]{2,4}?)\s*(?:的)?\s*(?:人员|位置|行动|行走|活动|历史)?轨迹",
         q,
     )
     # 不带动词：「张三的轨迹」「张三的轨迹、」。必须要求「的」，
     # 否则「张三昨天轨迹」会被抠成「张三昨天」这个不存在的名字。
     if not person_track:
-        person_track = re.search(r"([\u4e00-\u9fa5]{2,4})\s*的\s*(?:人员)?轨迹", q)
+        person_track = re.search(r"([\u4e00-\u9fa5]{2,4})\s*的\s*(?:人员|位置|行动|行走|活动|历史)?轨迹", q)
     if person_track and "访客" not in q:
         name = person_track.group(1).strip()
         # 「展示张三今天的轨迹」会把「张三今天」整段抠出来。时间词不是人名的
