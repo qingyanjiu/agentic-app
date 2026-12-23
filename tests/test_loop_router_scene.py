@@ -258,6 +258,8 @@ def test_query_verb_with_track_goes_scene_not_business():
         "查询张三的轨迹",
         "查一下李四今天的轨迹",
         "查询张三今天的位置轨迹",  # 「位置轨迹」也是一样的说法
+        "查询张三今日轨迹",        # 没有「的」、时间在前
+        "张三现在在哪",            # 问在哪儿也走人员轨迹
     ]:
         plan = asyncio.run(_router("person_status", 0.70, 0.30).route(query))
 

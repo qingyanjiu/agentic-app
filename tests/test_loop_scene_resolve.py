@@ -326,6 +326,7 @@ def test_has_device_reference_truth_table():
         assert has_device_reference(query) is True, query
     for query in [
         "切回整栋楼", "切回1楼", "全部楼层", "返回到园区",
+        "张三现在在哪", "张三去哪了", "查看张三今日轨迹", "查询张三今天的位置轨迹",
     ]:
         assert has_device_reference(query) is False, query
 
