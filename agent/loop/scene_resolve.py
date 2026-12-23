@@ -84,6 +84,13 @@ _ENV_WORD = re.compile(
 # 放在 _TYPE_WORD_RE 之后判断：「监控轨迹」这类仍按设备处理。
 _PERSON_TRACK_WORD = re.compile(r"轨迹|行踪")
 
+# 「张三现在在哪」「张三去哪了」也是人员轨迹（scene_show_person_track），
+# 不能当设备名去查台账（否则回「匹配到 N 台设备」而不是弹轨迹）。
+_PERSON_LOCATE = re.compile(
+    r"[\u4e00-\u9fa5]{2,4}\s*(?:现在|目前|此刻|刚才|刚刚)?\s*"
+    r"(?:在(?:哪儿|哪里|哪)|去哪(?:儿|里)?了?)(?:呢|吗|啊)?\s*[?？。.!！]*$"
+)
+
 # 追问态出口话术：用户既没给序号、也没说出设备名 → 不再猜，直接放开追问。
 # 调用方（app.py）看到这句要清掉会话态，否则下一句还会被当成补答。
 ESCAPE_CLARIFY = (
@@ -134,7 +141,7 @@ def has_device_reference(query: str) -> bool:
     if _ENV_WORD.search(text):
         return False
     # 人员/访客轨迹同样不是设备名，交给 scene_show_person_track 绘制。
-    if _PERSON_TRACK_WORD.search(text):
+    if _PERSON_TRACK_WORD.search(text) or _PERSON_LOCATE.search(text):
         return False
     residual = _STRIP_ACTION.sub("", text).strip(" 的，,。：:")
     if len(residual) < 3 or _SCOPE_WORD.search(residual) or _SCENE_VIEW_WORD.search(residual):
