@@ -548,6 +548,22 @@ def test_rule_fallback_person_track():
     assert args == {"name": "张三"}
 
 
+def test_rule_person_track_position_word():
+    """「查询张三今天的位置轨迹」→ scene_show_person_track，人名仍是张三。
+
+    「位置轨迹」是口语里最常见的叫法，只认「轨迹」时规则抠不出人、
+    还会退化成追问「谁的轨迹」；走 LLM 时又可能被引导去问 tag。
+    """
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("查询张三今天的位置轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
 def test_rule_person_track_without_verb():
     """「张三的轨迹」不带动词也要直发，不能等 LLM（掉 L2 只会说没这个功能）。"""
     client = FakeSceneClient()
