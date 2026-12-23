@@ -564,6 +564,42 @@ def test_rule_person_track_position_word():
     assert args == {"name": "张三"}
 
 
+def test_rule_person_track_today_without_de():
+    """「查询张三今日轨迹」：没有「的」、时间在轨迹前，也要直发人员轨迹。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("查询张三今日轨迹")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_where_is_he():
+    """「张三现在在哪」→ 人员轨迹（不是设备、不是场景状态）。"""
+    client = FakeSceneClient()
+    graph = build_scene_control_graph(client, llm=None)
+
+    run(graph.ainvoke(_input("张三现在在哪")))
+
+    tool, args, _ = _action_calls(client)[0]
+    assert tool == "scene_show_person_track"
+    assert args == {"name": "张三"}
+
+
+def test_rule_person_track_place_where_is_not_person():
+    """食堂/会议室这类地点名不能当成人员轨迹（直接测规则，不受 SCENE_TOOLS 限制）。"""
+    from agent.scene_control import _rule_based_plan
+
+    tool_map = {"scene_show_dining": {}, "scene_show_meeting_rooms": {},
+                "scene_show_person_track": {}}
+    plan = _rule_based_plan("食堂在哪", tool_map)
+    assert plan and plan.get("tool") == "scene_show_dining"
+    plan = _rule_based_plan("会议室在哪", tool_map)
+    assert plan and plan.get("tool") == "scene_show_meeting_rooms"
+
+
 def test_rule_person_track_without_verb():
     """「张三的轨迹」不带动词也要直发，不能等 LLM（掉 L2 只会说没这个功能）。"""
     client = FakeSceneClient()
