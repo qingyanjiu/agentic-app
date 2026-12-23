@@ -157,6 +157,14 @@ mcp_servers:
     url: /scene
     direct_client: true
 
+  # 时间与天气（/mcp/utils，sidecar 的 TimeMcp + WeatherMcp）
+  # 工具：weather_service:getWeather / time_service:getCurrentDate /
+  #       time_service:getWeekOfDayOfSpecificDate
+  # 对应 agent/loop/domains/weather_time.py（weather_time__query）
+  utils:
+    transport: streamable_http
+    url: /utils
+
   # 免费联网搜索（free-search-mcp，stdio，不需要 API key）
   # 需要宿主环境安装 uv/uvx；首次启动会由 uvx 缓存依赖。
   # 工具：search / ask / exec；smart-bot 侧工具名形如 mcp__search__search。

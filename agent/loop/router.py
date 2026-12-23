@@ -28,6 +28,7 @@ from .domains import (
     security_status,
     twins_inspection,
     vehicle_status,
+    weather_time,
 )
 from .types import DomainPlan
 
@@ -48,6 +49,7 @@ DOMAIN_PLANNERS: dict[str, Callable[[str], DomainPlan]] = {
     "device_query": device_query.route_plan,
     "compositive_overview": compositive_overview.route_plan,
     "twins_inspection": twins_inspection.route_plan,
+    "weather_time": weather_time.route_plan,
 }
 
 # 跨域 / 多步信号：出现这些词就不要直连单域，交给 loop
@@ -212,6 +214,23 @@ class Router:
         # 用户在问某台具体设备（「查看 监控5F客梯厅」）时，场景判定一律让位给设备查询：
         # 这类话要的是「这台设备在哪、编号多少」，不是开关画面。
         specific_device = _asks_specific_device(query)
+
+        # ①.5 L0：时间/天气问句 → sidecar /mcp/utils（weather_time 域）。
+        # BGE 分类器没有这两类意图；而且「天气」会被 _SCENE_STRONG_CUES 里的
+        # 「天气.{0,3}」抢去场景 env 追问，所以必须排在场景 L0 之前。
+        # 「切换天气 / 改成晴天 / 调到下午一点」由 is_weather_time_query 排除，照旧进场景。
+        if weather_time.is_weather_time_query(query):
+            wt_plan = weather_time.route_plan(query)
+            if wt_plan.tool:
+                return RoutePlan(
+                    level="L0",
+                    domain="weather_time",
+                    tool=wt_plan.tool,
+                    args=wt_plan.args,
+                    confidence=1.0,
+                    reason="weather_time",
+                    query_type=wt_plan.query_type,
+                )
 
         # ② L0：场景控制（破坏性动作）暂不接管，交给旧链路
         # 口径与项目现有分流一致：有明确场景动作词，且不是"查询+数据词"
