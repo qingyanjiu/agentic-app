@@ -63,6 +63,8 @@ INTENT_SERVERS: dict[str, tuple[str, ...]] = {
     "compositive_overview": ("overview",),
     "device_query": ("devicequery",),
     "twins_inspection": ("inspection",),
+    "weather_query": ("utils",),
+    "time_query": ("utils",),
 }
 
 # 只给 LLM 兜底看的 server 简述；不包含完整工具清单。
@@ -81,10 +83,28 @@ SERVER_DESCRIPTIONS: dict[str, str] = {
     "overview": "园区综合概览",
     "inspection": "孪生巡检（巡检路线、任务、记录等）",
     "search": "联网搜索",
+    "utils": "时间与天气（当前日期/星期、园区天气）",
 }
 
 # 高置信、低歧义关键词；单独的“监控/设备/通行/会议”等有歧义词不在这里。
 _KEYWORD_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "weather_query",
+        re.compile(
+            r"天气怎么样|天气如何|天气预报|天气查询|今天天气|明天天气|现在天气|实时天气|园区天气"
+            r"|查.{0,6}天气|气温|温度|下雨|降雨|风速|风向|空气质量|PM2\.5|雾霾",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "time_query",
+        re.compile(
+            r"现在几点|几点了|现在时间|当前时间|当前日期|现在日期|今天日期"
+            r"|今天(?:是)?(?:几号|几月几号|星期几|周几|什么日子|什么日期)"
+            r"|几月几号|查(?:一下)?(?:日期|星期几|周几)|星期几|周几",
+            re.IGNORECASE,
+        ),
+    ),
     ("canteen_status", re.compile(r"食堂|餐厅|就餐|用餐")),
     ("security_status", re.compile(r"门禁|安防|安防告警|摄像头|监控画面|巡更|访客记录|安保")),
     ("emergency_fire", re.compile(r"消防|火警|火灾|灭火器|烟感")),

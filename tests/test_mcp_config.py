@@ -68,7 +68,7 @@ def test_real_config_file_resolves():
     """真实配置文件：HTTP server 补全地址，stdio 保留 command/args，direct_client 不能丢。"""
     conf = load_servers("config/mcp_servers.yaml")
 
-    assert len(conf) == 16
+    assert len(conf) == 17
     for name, item in conf.items():
         url = item.get("url") or ""
         if url:
@@ -111,7 +111,7 @@ def test_env_base_url_overrides_real_config(monkeypatch):
     monkeypatch.setenv("MCP_BASE_URL", "http://env-host:2223/mcp")
     conf = load_servers("config/mcp_servers.yaml")
 
-    assert len(conf) == 16
+    assert len(conf) == 17
     for name, item in conf.items():
         url = item.get("url") or ""
         if not url:
@@ -137,7 +137,7 @@ def test_real_config_has_all_domains():
     conf = load_servers("config/mcp_servers.yaml")
     for name in ["local", "security", "canteen", "vehicle", "information",
                  "energy", "meeting", "fire", "device", "devicequery",
-                 "knowledge", "scene", "search"]:
+                 "knowledge", "scene", "search", "utils"]:
         assert name in conf, f"配置缺少 server [{name}]"
         assert conf[name].get("url") or conf[name].get("command"), f"server [{name}] 缺少 url 或 command"
 

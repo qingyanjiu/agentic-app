@@ -27,6 +27,7 @@ ALL_SERVERS = (
     "overview",
     "inspection",
     "search",
+    "utils",
 )
 THRESHOLDS = {intent: 0.65 for intent in routing.INTENT_SERVERS}
 
@@ -66,6 +67,31 @@ def test_keyword_intents_only_use_high_confidence_terms():
     assert "meeting_status" in matched
     assert routing.keyword_intents("看一下监控") == ()
     assert routing.keyword_intents("帮我看看设备") == ()
+
+
+def test_weather_and_time_keywords_route_to_utils(monkeypatch):
+    _env(monkeypatch)
+
+    async def score(query):
+        return _scores()
+
+    async def llm(prompt):
+        raise AssertionError("keywords should skip llm")
+
+    weather = asyncio.run(
+        routing.route_query("今天天气怎么样", available=ALL_SERVERS, score_fn=score, llm_invoke=llm)
+    )
+    assert weather.reason == "matched"
+    assert weather.intents == ("weather_query",)
+    assert weather.servers == ("utils",)
+
+    time = asyncio.run(
+        routing.route_query("现在几点了", available=ALL_SERVERS, score_fn=score, llm_invoke=llm)
+    )
+    assert time.reason == "matched"
+    assert time.intents == ("time_query",)
+    assert time.servers == ("utils",)
+    assert routing.keyword_intents("切换天气") == ()
 
 
 def test_select_intent_candidates_multi_label():
