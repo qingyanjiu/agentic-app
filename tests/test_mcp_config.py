@@ -69,7 +69,7 @@ def test_real_config_file_resolves():
     """真实配置文件：15 个 server 全部补全成完整地址，direct_client 标记不能丢。"""
     conf = load_servers("mcp_client/mcp_server_config.yaml")
 
-    assert len(conf) == 15
+    assert len(conf) == 16
     for name, item in conf.items():
         url = item.get("url") or ""
         assert url.startswith("http"), f"{name} 没补全：{url}"
@@ -108,7 +108,7 @@ def test_env_base_url_overrides_real_config(monkeypatch):
     monkeypatch.setenv("MCP_BASE_URL", "http://env-host:2223/mcp")
     conf = load_servers("mcp_client/mcp_server_config.yaml")
 
-    assert len(conf) == 15
+    assert len(conf) == 16
     for name, item in conf.items():
         url = item.get("url") or ""
         assert url.startswith("http://env-host:2223/mcp/"), f"{name} 没跟着环境变量走：{url}"

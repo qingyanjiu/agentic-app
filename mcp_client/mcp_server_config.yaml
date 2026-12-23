@@ -140,6 +140,14 @@ mcp_servers:
     url: /scene
     direct_client: true
 
+  # 时间与天气（/mcp/utils，sidecar 的 TimeMcp + WeatherMcp）
+  # 工具：weather_service:getWeather / time_service:getCurrentDate /
+  #       time_service:getWeekOfDayOfSpecificDate
+  # 对应 agent/loop/domains/weather_time.py（weather_time__query）
+  utils:
+    transport: streamable_http
+    url: /utils
+
   # 其它传输方式的示例（stdio / sse）：
   # math_server:
   #   transport: stdio

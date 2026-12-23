@@ -25,9 +25,10 @@ from . import (
     security_status,
     twins_inspection,
     vehicle_status,
+    weather_time,
 )
 
-# 13 个业务域（顺序即 system prompt 里的工具概览顺序）
+# 14 个业务域（顺序即 system prompt 里的工具概览顺序）
 _MODULES = (
     person_status,
     security_status,
@@ -42,6 +43,7 @@ _MODULES = (
     device_query,
     compositive_overview,
     twins_inspection,
+    weather_time,
 )
 
 

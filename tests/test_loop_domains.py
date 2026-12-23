@@ -1,4 +1,4 @@
-"""13 个业务域的装配与路由测试（纯本地，不连 MCP）。"""
+"""14 个业务域的装配与路由测试（纯本地，不连 MCP）。"""
 import pytest
 
 from agent.loop import build_registry
@@ -19,11 +19,12 @@ CASES = [
     ("device_query", "3楼的门禁设备都列一下", "device_query__list"),
     ("compositive_overview", "园区基本情况", "compositive_overview__query"),
     ("twins_inspection", "今天巡检完成了吗", "twins_inspection__query"),
+    ("weather_time", "今天天气怎么样", "weather_time__query"),
 ]
 
 
-def test_all_13_domains_registered():
-    assert len(DOMAIN_PLANNERS) == 13
+def test_all_14_domains_registered():
+    assert len(DOMAIN_PLANNERS) == 14
     for domain, _, _ in CASES:
         assert domain in DOMAIN_PLANNERS
 
@@ -36,8 +37,8 @@ def test_route_plan_resolves_to_expected_tool(domain, query, expected_tool):
 
 def test_registry_exposes_all_tools():
     registry = build_registry()
-    # 12 个域各 1 个工具，device_query 有 list/detail 两个
-    assert len(registry.tools) == 14
+    # 13 个域各 1 个工具，device_query 有 list/detail 两个
+    assert len(registry.tools) == 15
     names = registry.tool_names()
     for _, _, tool in CASES:
         assert tool in names
