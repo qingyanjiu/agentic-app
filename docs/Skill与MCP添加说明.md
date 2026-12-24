@@ -173,7 +173,7 @@ MCP server 列表的优先级（从高到低）：
 | `SMART_BOT_MCP_SERVERS` | 只把指定 key 暴露给 smart-bot，逗号分隔，如 `local,devicequery,search`；留空 = 所有非 `direct_client` server |
 | `MCP_CALL_TIMEOUT` | 下发给 smart-bot 的 MCP 调用超时（秒） |
 
-> 注意：`MCP_API_KEY` 是 agentic-app 与 sidecar 共用的应用层 key，不是第三方 MCP 服务的通用密钥。给外部 HTTP MCP 配了完整 URL 且设置 `MCP_API_KEY` 时，自动补的 `Authorization` 也会发给该外部地址；不希望发送内部 key 时，要在该条目显式配置自己的 `Authorization`。
+> 注意：`MCP_API_KEY` 是 agentic-app 与 sidecar 共用的应用层 key，不是第三方 MCP 服务的通用密钥。**自动补的 `Authorization` 只发给 sidecar 自己的地址**（相对 `url` 拼出来的地址，或与 `MCP_BASE_URL` 同源的绝对地址）；外部 HTTP MCP（完整 URL 且与 `MCP_BASE_URL` 不同源）**不会**收到内部 key，需要认证就在该条目自己的 `headers` 里写。
 
 ### 2.3 两种 MCP 配置方式
 

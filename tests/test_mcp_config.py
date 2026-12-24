@@ -162,7 +162,7 @@ def test_api_key_is_injected_into_headers(monkeypatch):
         "meeting": {"url": "http://h/mcp/meetingStatus"},
     }
 
-    out = apply_api_key(servers)
+    out = apply_api_key(servers, "http://h/mcp")
 
     assert out["scene"]["headers"]["Authorization"] == "Bearer demo-key"
     assert out["meeting"]["headers"]["Authorization"] == "Bearer demo-key"
@@ -175,7 +175,7 @@ def test_empty_api_key_injects_nothing(monkeypatch):
     monkeypatch.setenv("MCP_API_KEY", "")
     servers = {"scene": {"url": "http://h/mcp/scene"}}
 
-    assert apply_api_key(servers)["scene"].get("headers") is None
+    assert apply_api_key(servers, "http://h/mcp")["scene"].get("headers") is None
 
 
 def test_existing_authorization_is_kept(monkeypatch):
@@ -185,7 +185,52 @@ def test_existing_authorization_is_kept(monkeypatch):
     monkeypatch.setenv("MCP_API_KEY", "demo-key")
     servers = {"special": {"url": "http://h/x", "headers": {"Authorization": "Bearer own"}}}
 
-    assert apply_api_key(servers)["special"]["headers"]["Authorization"] == "Bearer own"
+    assert apply_api_key(servers, "http://h/mcp")["special"]["headers"]["Authorization"] == "Bearer own"
+
+
+def test_external_url_does_not_get_internal_key(monkeypatch):
+    """外部 HTTP MCP 不能拿到内部 MCP_API_KEY，要认证就在条目自己的 headers 里写。"""
+    from mcp_client.mcp_config import apply_api_key
+
+    monkeypatch.setenv("MCP_API_KEY", "demo-key")
+    servers = {
+        "sidecar": {"url": "http://h/mcp/personStatus"},
+        "same_origin": {"url": "http://h/mcp/device"},
+        "external": {"url": "https://search.example.com/mcp"},
+    }
+
+    out = apply_api_key(servers, "http://h/mcp")
+
+    assert out["sidecar"]["headers"]["Authorization"] == "Bearer demo-key"
+    assert out["same_origin"]["headers"]["Authorization"] == "Bearer demo-key"
+    assert out["external"].get("headers") is None
+
+
+def test_load_servers_does_not_leak_key_to_external(monkeypatch):
+    """load_servers：相对地址注入内部 key，外部绝对地址（不同源）不注入。"""
+    import json
+
+    from mcp_client.mcp_config import load_servers
+
+    monkeypatch.setenv("MCP_BASE_URL", "http://sidecar:2223/mcp")
+    monkeypatch.setenv("MCP_API_KEY", "key-1")
+    monkeypatch.setenv(
+        "MCP_SERVERS_JSON",
+        json.dumps(
+            {
+                "mcp_servers": {
+                    "local": {"url": "/personStatus"},
+                    "external_search": {"url": "https://search.example.com/mcp"},
+                }
+            }
+        ),
+    )
+
+    conf = load_servers("config/mcp_servers.yaml")
+
+    assert conf["local"]["url"] == "http://sidecar:2223/mcp/personStatus"
+    assert conf["local"]["headers"]["Authorization"] == "Bearer key-1"
+    assert conf["external_search"].get("headers") is None
 
 
 def test_load_servers_injects_api_key(monkeypatch):

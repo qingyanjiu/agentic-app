@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import os
 import re
+from urllib.parse import urlsplit
 
 _ABSOLUTE = re.compile(r"^https?://", re.IGNORECASE)
 
@@ -60,8 +61,8 @@ def apply_base_url(servers: dict, base: str | None) -> dict:
     return servers
 
 
-def apply_api_key(servers: dict) -> dict:
-    """给每个带 url 的 server 注入 sidecar 的 API Key 请求头（SEC-08）。
+def apply_api_key(servers: dict, base: str | None = None) -> dict:
+    """给指向 sidecar 的 server 注入内部 API Key 请求头（SEC-08）。
 
     优先级：环境变量 `MCP_API_KEY`。空串按"未设置"处理，此时不注入，
     由 sidecar 侧返回 401（sidecar 未配置 key 时默认拒绝所有 MCP 请求）。
@@ -69,18 +70,43 @@ def apply_api_key(servers: dict) -> dict:
     只补 `Authorization`，不覆盖条目里已有的其它 header；如果条目自己写了
     `Authorization`，保留原值（便于单条 URL 走不同凭据）。
 
-    注意：这段在去 langchain 时被误删过，后果是**所有** MCP 请求都不带 key，
+    **只注入 sidecar 自己的地址**：相对路径，或绝对地址与 `base`（`MCP_BASE_URL`）
+    同源；外部 HTTP MCP（例如 `https://search.example/mcp`）不注入，要认证就在该条
+    的 `headers` 里写清楚——内部共享 key 不能发给第三方主机。`base` 缺省时只认相对路径。
+
+    注意：这段在去 langchain 时被误删过，后果是所有 MCP 请求都不带 key，
     sidecar 直接 401（日志：missing or invalid MCP API key）。
     """
     key = (os.getenv(ENV_API_KEY) or "").strip()
     if not key or not isinstance(servers, dict):
         return servers
+    base_origin = _origin(base)
     for conf in servers.values():
-        if isinstance(conf, dict) and conf.get("url"):
-            headers = dict(conf.get("headers") or {})
-            headers.setdefault("Authorization", f"Bearer {key}")
-            conf["headers"] = headers
+        if not isinstance(conf, dict) or not conf.get("url"):
+            continue
+        if not _points_to_sidecar(conf["url"], base_origin):
+            continue
+        headers = dict(conf.get("headers") or {})
+        headers.setdefault("Authorization", f"Bearer {key}")
+        conf["headers"] = headers
     return servers
+
+
+def _origin(url: str | None) -> str:
+    """取 `scheme://host:port`（小写）；不是 http(s) 地址返回空串。"""
+    if not url:
+        return ""
+    parts = urlsplit(url.strip())
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return ""
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
+
+
+def _points_to_sidecar(url: str, base_origin: str) -> bool:
+    """相对路径由 `MCP_BASE_URL` 拼成 sidecar 地址；绝对地址要与 base 同源。"""
+    if not _ABSOLUTE.match(url.strip()):
+        return True
+    return bool(base_origin) and _origin(url) == base_origin
 
 
 def resolve_base_url(yaml_base: str | None) -> str | None:
@@ -111,13 +137,13 @@ def load_servers(yaml_path: str | None = None) -> dict:
     > `MCP_SERVERS_FILE` 指定的 yaml（默认 `config/mcp_servers.yaml`）。JSON 形状与 yaml 一致：
     `{"mcp_base_url": "...", "mcp_servers": {...}}`。
     base 地址来源：`MCP_BASE_URL`（运行时配置/环境变量）> 配置顶层 `mcp_base_url`。
-    url 已经是完整 http(s) 地址的条目不参与，老配置不受影响。
+    url 已经是完整 http(s) 地址的条目不参与补全，老配置不受影响；其中只有与 base 同源的
+    条目会注入内部 `MCP_API_KEY`（见 `apply_api_key`）。
     """
     conf = _load_config(yaml_path if yaml_path is not None else servers_file_path())
     servers = conf.get("mcp_servers", {}) or {}
-    return apply_api_key(
-        apply_base_url(servers, resolve_base_url(conf.get("mcp_base_url")))
-    )
+    base = resolve_base_url(conf.get("mcp_base_url"))
+    return apply_api_key(apply_base_url(servers, base), base)
 
 
 def _load_config(yaml_path: str) -> dict:

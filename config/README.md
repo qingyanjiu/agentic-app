@@ -59,7 +59,7 @@ mcp_servers:
 |---|---|---|---|
 | `transport` | string | 否 | 目前支持 `streamable_http`（HTTP）和 `stdio`；仅作标识，实际按 `url` / `command` 判断 |
 | `url` | string | HTTP 必填 | MCP 端点。相对路径会与 `mcp_base_url` 拼接；完整 `http://` / `https://` 地址会忽略 base |
-| `headers` | object | 否 | HTTP 附加请求头，键和值都必须是字符串。`MCP_API_KEY` 非空时会自动补 `Authorization: Bearer <MCP_API_KEY>`，不覆盖条目已有值 |
+| `headers` | object | 否 | HTTP 附加请求头，键和值都必须是字符串。`MCP_API_KEY` 非空时，只给 sidecar 自己的地址（相对 `url` 或与 `MCP_BASE_URL` 同源的绝对地址）自动补 `Authorization: Bearer <MCP_API_KEY>`，不覆盖条目已有值；外部绝对 URL 不补 |
 | `command` | string | stdio 必填 | 可执行文件名（如 `uvx`、`python`），必须是单个可执行文件，不能写整条 shell 命令 |
 | `args` | string[] | 否 | 传给 `command` 的参数字符串数组；默认 `[]` |
 | `env` | object | 否 | 传给 stdio 子进程的环境变量，键和值都必须是字符串；默认 `{}` |
