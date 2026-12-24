@@ -34,8 +34,10 @@ agent 服务应以 `done` 帧收尾（例如 `{"type":"done","stop_reason":"abor
     {"type": "list", "list": {"kind": ..., "title": ..., "items": [...], "total": ...}}
     {"type": "ask", "question": "..."}              追问（前端读 question 字段）
     {"type": "error", "message": "..."}             非致命错误（记日志，最终由 done 决定）
-    {"type": "done", "stop_reason": "answered|aborted|error|ask",
-     "text": "...", "level": "smart-bot", "domain": "...", "query_type": "..."}
+   {"type": "done", "stop_reason": "answered|aborted|error|ask",
+    "text": "...", "level": "smart-bot", "domain": "...", "query_type": "...",
+    "usage": {"model": "...", "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+                                                   本轮 token 汇总（可选；缺省不写 t_token_usage）
 
 ## 翻译到现有前端协议
 
@@ -71,7 +73,9 @@ from typing import Any
 from websockets.asyncio.client import connect as ws_connect
 
 from memory.chat_store import get_store
-from agent.smart_bot_routing import route_query
+from memory.intent_usage_store import record_intent_call
+from memory.token_usage_store import record_usage
+from agent.smart_bot_routing import INTENT_SERVERS, route_query
 
 logger = logging.getLogger(__name__)
 
@@ -82,10 +86,15 @@ DEFAULT_AGENT_URL = "ws://127.0.0.1:8100/agent"
 CONNECT_TIMEOUT = 5.0
 # 发出 stop 后等 agent 服务收尾的超时（秒）；超时本地按 aborted 收尾
 STOP_TIMEOUT = 10.0
-
 # 正在跑的轮次：key = user_id:session_id → cancel 事件（与 ws_bridge 的停止机制同形）
 _active_cancels: dict[str, asyncio.Event] = {}
 
+# L1 server 名 → 业务域；utils 由工具名前缀细分天气/时间。
+_SERVER_DOMAINS = {
+    server: intent
+    for intent, servers in INTENT_SERVERS.items()
+    for server in servers
+}
 
 def agent_service_url() -> str:
     """SMART_BOT agent 服务地址：`SMART_BOT_AGENT_URL`（后台覆盖值优先），留空用本机默认地址。"""
@@ -181,6 +190,8 @@ async def handle_chat(
     query_type = ""
     got_done = False
     timed_out_abort = False
+    turn_usage: dict[str, Any] | None = None
+    tool_starts: dict[str, list[float]] = {}
 
     try:
         try:
@@ -278,15 +289,28 @@ async def handle_chat(
                                 {"event": "custom", "data": {"type": "answer", "content": text}},
                             )
                     elif kind == "tool_start":
+                        tool_name = str(event.get("name") or "")
+                        if tool_name:
+                            tool_starts.setdefault(tool_name, []).append(time.perf_counter())
                         await _send(
                             websocket,
                             {
                                 "event": "custom",
-                                "data": {"type": "tool", "name": str(event.get("name") or "")},
+                                "data": {"type": "tool", "name": tool_name},
                             },
                         )
                     elif kind == "tool_end":
-                        pass
+                        tool_name = str(event.get("name") or "")
+                        if tool_name:
+                            starts = tool_starts.get(tool_name)
+                            started = starts.pop(0) if starts else None
+                            if starts is not None and not starts:
+                                tool_starts.pop(tool_name, None)
+                            _record_tool_call(
+                                tool_name,
+                                started,
+                                bool(event.get("is_error")),
+                            )
                     elif kind == "list":
                         payload = event.get("list")
                         if isinstance(payload, dict) and payload:
@@ -310,6 +334,7 @@ async def handle_chat(
                         got_done = True
                         stop_reason = str(event.get("stop_reason") or "answered")
                         final_text = str(event.get("text") or "")
+                        turn_usage = _parse_turn_usage(event.get("usage"))
                         if event.get("level"):
                             level = str(event.get("level"))
                         if event.get("domain"):
@@ -335,6 +360,8 @@ async def handle_chat(
             )
             await _send(websocket, {"status": "done", "level": "smart-bot", "backend": "smart-bot"})
             return True
+
+        _record_turn_usage(turn_usage)
 
         # ---------- 收尾：翻译成前端协议 ----------
         if timed_out_abort:
@@ -410,6 +437,75 @@ async def handle_chat(
         return True
     finally:
         _active_cancels.pop(key, None)
+
+
+def _describe_tool(tool_name: str) -> tuple[str, str]:
+    """把 smart-bot 的 mcp__server__tool 名称映射到 intent 表的 domain/query_type。"""
+    if not tool_name.startswith("mcp__"):
+        return "", ""
+    parts = tool_name.split("__", 2)
+    if len(parts) != 3:
+        return "", ""
+    _, server, tool = parts
+    if server == "utils":
+        if tool.startswith("weather_service_"):
+            domain = "weather_query"
+        elif tool.startswith("time_service_"):
+            domain = "time_query"
+        else:
+            domain = "utils"
+    else:
+        domain = _SERVER_DOMAINS.get(server, server)
+    return domain[:32], tool[:32]
+
+
+def _record_tool_call(tool_name: str, started: float | None, is_error: bool) -> None:
+    """记录一次 smart-bot 工具调用到 t_intent_call；失败不影响对话。"""
+    domain, query_type = _describe_tool(tool_name)
+    total_ms = None if started is None else max(0, int((time.perf_counter() - started) * 1000))
+    try:
+        record_intent_call(
+            level="smart-bot",
+            domain=domain,
+            query_type=query_type,
+            tool=tool_name[:64],
+            total_ms=total_ms,
+            status="error" if is_error else "ok",
+        )
+    except Exception as exc:
+        logger.warning(f"[smart-bot] 工具埋点写入失败（忽略）: {exc}")
+
+
+def _parse_turn_usage(raw: Any) -> dict[str, Any] | None:
+    """校验 agent 回传的 usage 帧字段；缺字段或非法数值返回 None。"""
+    if not isinstance(raw, dict):
+        return None
+    model = raw.get("model")
+    if not isinstance(model, str):
+        return None
+    values: dict[str, int] = {}
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens"):
+        value = raw.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            return None
+        values[field] = int(value)
+    return {"model": model.strip()[:96], **values}
+
+
+def _record_turn_usage(usage: dict[str, Any] | None) -> None:
+    """记录一轮 smart-bot 的 token 用量到 t_token_usage；失败不影响对话。"""
+    if usage is None:
+        return
+    try:
+        record_usage(
+            model=str(usage.get("model") or ""),
+            prompt_tokens=int(usage.get("prompt_tokens") or 0),
+            completion_tokens=int(usage.get("completion_tokens") or 0),
+            total_tokens=int(usage.get("total_tokens") or 0),
+            source="smart-bot",
+        )
+    except Exception as exc:
+        logger.warning(f"[smart-bot] Token 埋点写入失败（忽略）: {exc}")
 
 
 def _parse_event(raw: Any) -> dict | None:

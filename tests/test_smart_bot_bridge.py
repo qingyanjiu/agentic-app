@@ -8,13 +8,15 @@
   4. error / error 事件：发 error + done，不写历史；
   5. stop：向 pi 服务发 {"type":"stop"}，转发 aborted 收尾文案并落历史；
   6. agent 服务连不上：发 error + done，本轮视为已处理；
-  7. 传给 agent 服务的 turn 帧带 user_id/session_id/query/mode/history。
+  7. 传给 agent 服务的 turn 帧带 user_id/session_id/query/mode/history；
+  8. tool_start/tool_end 与 done.usage 分别写 t_intent_call / t_token_usage（真实临时库验证）。
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import socket
+import sqlite3
 from contextlib import asynccontextmanager
 
 from websockets.asyncio.server import serve
@@ -22,6 +24,7 @@ from websockets.asyncio.server import serve
 import runtime_config as rc
 from agent import smart_bot_bridge
 from memory import chat_store
+from memory import intent_usage_store, token_usage_store
 
 
 class FakeWebSocket:
@@ -413,3 +416,157 @@ def test_route_fields_are_omitted_when_l1_omits(tmp_path, monkeypatch):
     assert "candidate_servers" not in frame
     assert "fallback_servers" not in frame
     assert "scope_max_servers" not in frame
+
+
+def test_records_smart_bot_tool_and_token_usage(tmp_path, monkeypatch):
+    _isolate(tmp_path, monkeypatch)
+    intent_calls: list[dict] = []
+    usage_calls: list[dict] = []
+    monkeypatch.setattr(
+        smart_bot_bridge,
+        "record_intent_call",
+        lambda **kwargs: intent_calls.append(kwargs) or True,
+    )
+    monkeypatch.setattr(
+        smart_bot_bridge,
+        "record_usage",
+        lambda **kwargs: usage_calls.append(kwargs) or True,
+    )
+
+    async def script(ws):
+        await ws.send(
+            json.dumps({"type": "tool_start", "name": "mcp__utils__weather_service_getWeather"})
+        )
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "tool_end",
+                    "name": "mcp__utils__weather_service_getWeather",
+                    "is_error": False,
+                    "preview": "晴天",
+                }
+            )
+        )
+        await ws.send(json.dumps({"type": "tool_start", "name": "mcp__security__getAlarmList"}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "tool_end",
+                    "name": "mcp__security__getAlarmList",
+                    "is_error": True,
+                    "preview": "timeout",
+                }
+            )
+        )
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "done",
+                    "stop_reason": "answered",
+                    "text": "ok",
+                    "usage": {
+                        "model": "deepseek-v3",
+                        "prompt_tokens": 100,
+                        "completion_tokens": 20,
+                        "total_tokens": 120,
+                    },
+                }
+            )
+        )
+
+    async def scenario():
+        async with _pi_service(script) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            ws = FakeWebSocket()
+            await smart_bot_bridge.handle_chat(ws, "查天气", "u1", "s1")
+
+    asyncio.run(scenario())
+    assert len(intent_calls) == 2
+    weather, security = intent_calls
+    assert weather["level"] == "smart-bot"
+    assert weather["domain"] == "weather_query"
+    assert weather["query_type"] == "weather_service_getWeather"
+    assert weather["tool"] == "mcp__utils__weather_service_getWeather"
+    assert weather["status"] == "ok"
+    assert isinstance(weather["total_ms"], int) and weather["total_ms"] >= 0
+    assert security["domain"] == "security_status"
+    assert security["status"] == "error"
+    assert usage_calls == [
+        {
+            "model": "deepseek-v3",
+            "prompt_tokens": 100,
+            "completion_tokens": 20,
+            "total_tokens": 120,
+            "source": "smart-bot",
+        }
+    ]
+
+
+def test_smart_bot_usage_and_intent_rows_reach_database(tmp_path, monkeypatch):
+    """真实落库：带轮次上下文时，tool_end 与 done.usage 各写一行到临时库。"""
+    _isolate(tmp_path, monkeypatch)
+    db_path = tmp_path / "usage.db"
+    monkeypatch.setattr(token_usage_store, "MEMORY_STORE_PATH_SQLITE", str(db_path))
+    monkeypatch.setattr(token_usage_store, "_ready", False)
+    monkeypatch.setattr(intent_usage_store, "MEMORY_STORE_PATH_SQLITE", str(db_path))
+    monkeypatch.setattr(intent_usage_store, "_ready", False)
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "tool_start", "name": "mcp__utils__time_service_getCurrentDate"}))
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "tool_end",
+                    "name": "mcp__utils__time_service_getCurrentDate",
+                    "is_error": False,
+                    "preview": "2026-12-24",
+                }
+            )
+        )
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "done",
+                    "stop_reason": "answered",
+                    "text": "今天是 2026-12-24",
+                    "usage": {
+                        "model": "deepseek-v3",
+                        "prompt_tokens": 80,
+                        "completion_tokens": 10,
+                        "total_tokens": 90,
+                    },
+                }
+            )
+        )
+
+    async def scenario():
+        async with _pi_service(script) as url:
+            monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+            await smart_bot_bridge.handle_chat(FakeWebSocket(), "今天几号", "u1", "s1")
+
+    token = token_usage_store._turn.set(
+        {"request_id": "req-usage-1", "user_id": "u1", "session_id": "s1"}
+    )
+    try:
+        asyncio.run(scenario())
+    finally:
+        token_usage_store._turn.reset(token)
+
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    try:
+        intents = [dict(row) for row in conn.execute("SELECT * FROM t_intent_call")]
+        usages = [dict(row) for row in conn.execute("SELECT * FROM t_token_usage")]
+    finally:
+        conn.close()
+    assert len(intents) == 1
+    assert intents[0]["request_id"] == "req-usage-1"
+    assert intents[0]["level"] == "smart-bot"
+    assert intents[0]["domain"] == "time_query"
+    assert intents[0]["query_type"] == "time_service_getCurrentDate"
+    assert intents[0]["status"] == "ok"
+    assert len(usages) == 1
+    assert usages[0]["request_id"] == "req-usage-1"
+    assert usages[0]["source"] == "smart-bot"
+    assert usages[0]["model"] == "deepseek-v3"
+    assert (usages[0]["prompt_tokens"], usages[0]["completion_tokens"], usages[0]["total_tokens"]) == (80, 10, 90)

@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import inspect
 import re
+import sqlite3
 from datetime import datetime
+from pathlib import Path
 
 import pytest
 from sqlalchemy.dialects import mysql, sqlite
@@ -231,3 +233,53 @@ def test_no_sqlite_dialect_functions_in_sql(name, source):
             "AUTOINCREMENT",
         ):
             assert token not in sql, f"{name} 的 SQL 里还有 SQLite 方言 {token}"
+
+
+# ============================================================
+# 独立建表脚本：供查看与手工初始化，必须和模型保持一致
+# ============================================================
+
+SCHEMA_DIR = Path(__file__).resolve().parent.parent / "db" / "schema"
+
+
+@pytest.mark.parametrize("filename", ["sqlite.sql", "mysql.sql"])
+def test_schema_snapshot_covers_all_tables_columns_and_indexes(filename):
+    sql = (SCHEMA_DIR / filename).read_text(encoding="utf-8")
+    for table in TABLES:
+        match = re.search(rf"CREATE TABLE {table.name} \((.*?)\n\)", sql, re.S)
+        assert match is not None, f"{filename} 缺少表 {table.name}"
+        body = match.group(1)
+        for column in table.columns:
+            assert re.search(rf"^\s*`?{re.escape(column.name)}`?\s", body, re.M), (
+                f"{filename} 的 {table.name} 缺少列 {column.name}"
+            )
+        for index in table.indexes:
+            assert f"CREATE INDEX {index.name} ON {table.name} " in sql, (
+                f"{filename} 缺少索引 {index.name}"
+            )
+
+
+def test_sqlite_schema_snapshot_executes_and_matches_models():
+    sql = (SCHEMA_DIR / "sqlite.sql").read_text(encoding="utf-8")
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript(sql)
+        for table in TABLES:
+            columns = [
+                row[1] for row in conn.execute(f"PRAGMA table_info({table.name})").fetchall()
+            ]
+            assert columns == [column.name for column in table.columns], table.name
+            indexes = {
+                row[1] for row in conn.execute(f"PRAGMA index_list({table.name})").fetchall()
+            }
+            assert {index.name for index in table.indexes} <= indexes, table.name
+    finally:
+        conn.close()
+
+
+def test_mysql_schema_snapshot_uses_mysql_syntax():
+    sql = (SCHEMA_DIR / "mysql.sql").read_text(encoding="utf-8")
+    assert "`role` VARCHAR(16)" in sql
+    assert "AUTO_INCREMENT" in sql
+    assert "AUTOINCREMENT" not in sql
+    assert "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4" in sql

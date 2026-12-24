@@ -11,9 +11,10 @@ L2 是模型自主选工具，一轮里可能查好几个域、同一个域还�
 「每个意图被调用了几次」的计数粒度是工具调用，不是提问轮次——
 往轮次表里塞一个 domain 只能记一个，L2 的分布会失真。
 
-写入点只有两处（都通过 `ToolSpec.describe_intent()` 取 domain/query_type）：
-- `agent/loop/pipeline.py`：L0 场景 handoff、L1 直连；
-- `agent/loop/agent.py`：L2 loop 的每次工具调用。
+写入点：
+- `agent/loop/pipeline.py`：L0 场景 handoff、L1 直连（通过 `ToolSpec.describe_intent()` 取 domain/query_type）；
+- `agent/loop/agent.py`：L2 loop 的每次工具调用（同上）；
+- `agent/smart_bot_bridge.py`：smart-bot 的 MCP 工具调用（按 `mcp__server__tool` 映射 domain/query_type，`level=smart-bot`）。
 
 写库原则与 `token_usage_store.py` 一致：
 - 旁路埋点，任何异常都吞掉，不能让对话失败；
