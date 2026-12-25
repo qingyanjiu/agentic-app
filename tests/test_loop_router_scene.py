@@ -1,6 +1,6 @@
 """场景控制的 L0 判定测试。
 
-线上问题：灰度到 loop 链路后，「打开监控视频」之后说「关闭监控窗口」，
+线上问题：切到 loop 链路后，「打开监控视频」之后说「关闭监控窗口」，
 回答是"我没有这个能力"。
 
 根因：`_SCENE_STRONG_CUES` 的动词表里只有「打开/查看/显示/展示/调出」，
@@ -10,7 +10,7 @@
 
 旧链路一直用 should_route_scene 判定（正则 + 场景向量兜底），
 实测「关闭监控窗口」scene=0.687、业务分 0.594，能救回来。
-所以 router 的 L0 必须补上同一套兜底，否则灰度链路会改变存量行为。
+所以 router 的 L0 必须补上同一套兜底，否则新链路会改变存量行为。
 """
 import asyncio
 
@@ -25,14 +25,14 @@ def _router(intent: str, score: float, scene: float) -> Router:
     return Router(classify=classify)
 
 
-def test_close_monitor_window_hands_off_to_legacy_scene():
+def test_close_monitor_window_hands_off_to_scene():
     # 实测：正则不命中，但场景分 0.687 明显领先业务分 0.594
     plan = asyncio.run(_router("other", 0.594, 0.687).route("关闭监控窗口"))
 
     assert plan is not None
     assert plan.level == "L0"
     assert plan.domain == "scene"
-    assert plan.tool is None          # tool=None → pipeline 走 handoff 交回旧链路
+    assert plan.tool is None          # tool=None → pipeline 走 handoff 交回 scene 分支
     assert plan.reason == "scene_vector"
 
 

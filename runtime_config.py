@@ -33,7 +33,7 @@
 
 ## 生效时机
 
-- `immediate`：下一次读取就生效（超时、TTL、灰度等）
+- `immediate`：下一次读取就生效（超时、TTL、采样间隔等）
 - `new_session`：配置值立即变了，但对象在建立时已快照（KB 客户端在新连接
   `agent_ws` 里建、LLM 单例要用 `reload` 钩子重建），所以新会话才用得上
 """
@@ -56,8 +56,15 @@ NEW_SESSION = "new_session"
 # 保存后需要触发的重建动作
 RELOAD_NONE = "none"
 RELOAD_LLM = "llm"
-RELOAD_ROLLOUT = "rollout"
 
+
+# 配置项适用的 Agent 后端（Spec.backend）：
+# - both：两套后端都用（默认）
+# - python：只有 AGENT_BACKEND=python（agent/loop）才用得到
+# - smart-bot：只有 AGENT_BACKEND=smart-bot（SMART_BOT agent 服务）才用得到
+BACKEND_BOTH = "both"
+BACKEND_PYTHON = "python"
+BACKEND_SMART_BOT = "smart-bot"
 
 @dataclass(frozen=True)
 class Spec:
@@ -84,6 +91,10 @@ class Spec:
     note: str = ""
     # 文本类是否用多行文本域展示（提示词、长 JSON 等）
     multiline: bool = False
+    # 适用的 Agent 后端：both = 两套后端都用，python / smart-bot = 只对某个后端生效
+    backend: str = BACKEND_BOTH
+    # 置顶项：不进左侧分组，配置页固定渲染在最上方（AGENT_BACKEND 总开关）
+    pinned: bool = False
 
     # 不在页面上展示，但仍留在白名单里（可通过环境变量 / 接口修改）。
     # 用于"后台先留着、页面先不放"的参数，避免为了隐藏几项就删注册表。
@@ -192,6 +203,7 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "LLM_THINKING", "思考模式", "模型", "enum",
+        backend=BACKEND_PYTHON,
         desc="DeepSeek 的 thinking 字段（走 extra_body）；off = 不传该字段",
         default="disabled", options=("enabled", "disabled", "off"),
         note="换非 DeepSeek 的 OpenAI 兼容服务商时，把它和「思考强度」都设成 off",
@@ -199,21 +211,24 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "LLM_REASONING_EFFORT", "思考强度", "模型", "enum",
+        backend=BACKEND_PYTHON,
         desc="思考链的投入程度（reasoning_effort），仅在「思考模式」启用时生效",
         default="low", options=("low", "high", "max", "off"),
         note="medium 会被服务端映射成 high；off = 不传该字段",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
     Spec(
-        "LLM_TEMPERATURE", "采样温度", "模型", "float",
-        desc="越高回答越发散，0 = 尽量确定性输出",
-        default="0", min=0, max=2, step=0.1,
-        effect=NEW_SESSION, reload=RELOAD_LLM,
-    ),
-    Spec(
         "LLM_MAX_TOKENS", "最大输出", "模型", "int",
         desc="单次回复的最大 token 数",
         unit="tokens", default="8192", min=256, max=32768, step=256,
+        effect=NEW_SESSION, reload=RELOAD_LLM,
+    ),
+    Spec(
+        "LLM_CONTEXT_WINDOW", "上下文窗口", "模型", "int",
+        backend=BACKEND_SMART_BOT,
+        desc="模型的上下文窗口（token）：smart-bot 写入 models.json 的 contextWindow，也是 pi 自动压缩阈值的基准",
+        unit="tokens", default="128000", min=1024, max=2000000, step=1024,
+        note="必须与实际模型一致：配大了自动压缩触发太晚，配小了会提前压缩",
         effect=NEW_SESSION, reload=RELOAD_LLM,
     ),
 
@@ -226,11 +241,13 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "MCP_CONNECT_TIMEOUT", "MCP 连接超时", "超时", "float",
+        backend=BACKEND_PYTHON,
         desc="建立 MCP 会话的超时",
         unit="秒", default="10", min=1, max=120, step=1,
     ),
     Spec(
         "LOOP_TOOL_TIMEOUT", "工具总超时", "超时", "float",
+        backend=BACKEND_PYTHON,
         desc="最外层兜底，超过就判定这一轮工具失败",
         unit="秒", default="17", min=1, max=180, step=1,
     ),
@@ -244,72 +261,92 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "DEVICE_CACHE_TTL", "设备清单缓存", "会话与缓存", "float",
+        backend=BACKEND_PYTHON,
         desc="设备全量清单的缓存时长",
         unit="秒", default="300", min=0, max=3600, step=30,
         note="0 = 不缓存（每次都重新拉取）",
     ),
 
-    # ---------- 五、灰度 ----------
-    Spec(
-        "AGENT_MODE", "运行模式", "灰度", "enum",
-        desc="auto 走灰度比例，loop / legacy 全量切到某一侧",
-        default="auto", options=("auto", "loop", "legacy"),
-        note="选 loop 或 legacy 后，下面两项灰度配置不生效",
-        reload=RELOAD_ROLLOUT,
-    ),
-    Spec(
-        "LOOP_ROLLOUT_PERCENT", "灰度比例", "灰度", "int",
-        desc="按用户+会话哈希分流到新链路的百分比",
-        unit="%", default="0", min=0, max=100, step=5,
-        note="仅在运行模式为 auto 时生效",
-        reload=RELOAD_ROLLOUT,
-    ),
-    Spec(
-        "LOOP_ROLLOUT_USERS", "白名单用户", "灰度", "text",
-        desc="始终走新链路的用户 ID，多个用逗号分隔",
-        note="仅在运行模式为 auto 时生效",
-        reload=RELOAD_ROLLOUT,
-    ),
-
     # ---------- 五之二、Agent 后端 ----------
     Spec(
-        "AGENT_BACKEND", "Agent 后端", "Agent 后端", "enum",
+        "AGENT_BACKEND", "Agent 后端", "后端选择", "enum",
         desc="python 走现有 agent/loop；smart-bot 走 SMART_BOT agent 服务（WS 桥接）",
         default="python", options=("python", "smart-bot"),
-        note="下一轮对话生效；只影响业务问答，场景控制与知识库不受影响",
+        note="总开关：切换后页面只展示对应后端的配置；下一轮对话生效，场景控制与知识库不受影响",
+        pinned=True,
     ),
     Spec(
-        "SMART_BOT_AGENT_URL", "Agent 服务地址", "Agent 后端", "text",
+        "SMART_BOT_AGENT_URL", "Agent 服务地址", "smart-bot 配置", "text",
+        backend=BACKEND_SMART_BOT,
         desc="SMART_BOT agent 服务的 WebSocket 地址",
         note="仅 Agent 后端 = smart-bot 时生效；留空用默认 ws://127.0.0.1:8100/agent",
     ),
     Spec(
-        "SMART_BOT_SYSTEM_PROMPT", "业务提示词", "Agent 后端", "text",
+        "SMART_BOT_SYSTEM_PROMPT", "业务提示词", "smart-bot 配置", "text",
+        backend=BACKEND_SMART_BOT,
         desc="smart-bot 的业务口径系统提示词文本；优先于 SMART_BOT_SYSTEM_PROMPT_FILE",
         note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md；下一次拉取生效",
         multiline=True,
     ),
     Spec(
-        "SMART_BOT_L1_ROUTING", "smart-bot L1 模块路由", "Agent 后端", "bool",
+        "SMART_BOT_L1_ROUTING", "smart-bot L1 模块路由", "smart-bot 配置", "bool",
+        backend=BACKEND_SMART_BOT,
         desc="按问题意图选择候选 MCP 模块并收敛 smart-bot 每轮工具面",
         default="1",
         note="关闭后不下发路由字段，smart-bot 使用全部已配置 MCP server（旧行为）",
     ),
     Spec(
-        "SMART_BOT_L1_ROUTE_MAX_SERVERS", "L1 单轮模块上限", "Agent 后端", "int",
+        "SMART_BOT_L1_ROUTE_MAX_SERVERS", "L1 单轮模块上限", "smart-bot 配置", "int",
+        backend=BACKEND_SMART_BOT,
         desc="L1 每轮最多选出的候选 MCP server 数",
         unit="个", default="4", min=1, max=20, step=1,
     ),
     Spec(
-        "SMART_BOT_L1_SESSION_MAX_SERVERS", "L1 会话模块上限", "Agent 后端", "int",
+        "SMART_BOT_L1_SESSION_MAX_SERVERS", "L1 会话模块上限", "smart-bot 配置", "int",
+        backend=BACKEND_SMART_BOT,
         desc="smart-bot 会话累积保留的 MCP server 上限，通过 turn 帧 scope_max_servers 下发",
         unit="个", default="6", min=1, max=20, step=1,
     ),
     Spec(
-        "SMART_BOT_L1_FALLBACK_SERVERS", "L1 兜底模块", "Agent 后端", "text",
+        "SMART_BOT_L1_FALLBACK_SERVERS", "L1 兜底模块", "smart-bot 配置", "text",
+        backend=BACKEND_SMART_BOT,
         desc="无候选且无会话范围时使用的 MCP server（逗号分隔）；留空不使用兜底",
         default="",
         note="留空 = 不启用兜底；无候选且无会话范围时不暴露 MCP 工具；只保留已配置且允许下发的 server",
+    ),
+    Spec(
+        "SMART_BOT_SESSION_TTL_SECONDS", "smart-bot 会话空闲超时", "smart-bot 配置", "int",
+        backend=BACKEND_SMART_BOT,
+        desc="smart-bot 空闲多久回收 pi 会话（秒），随配置拉取下发 runtime.session_ttl_seconds",
+        unit="秒", default="1800", min=60, max=86400, step=60,
+        note="下一次拉取生效；与 python 后端的 SESSION_TTL_SECONDS 各自独立",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "SMART_BOT_MCP_STARTUP_WAIT_MS", "MCP 启动等待", "smart-bot 配置", "int",
+        backend=BACKEND_SMART_BOT,
+        desc="新建会话时等待 MCP server 启动的时间（毫秒），随配置拉取下发 runtime.mcp_startup_wait_ms",
+        unit="毫秒", default="10000", min=1000, max=60000, step=1000,
+        note="下一次拉取生效",
+        effect=IMMEDIATE,
+    ),
+
+    # ---------- 上下文与压缩（smart-bot / pi 自动压缩） ----------
+    Spec(
+        "SMART_BOT_COMPACTION_RESERVE_TOKENS", "压缩预留 token", "上下文与压缩", "int",
+        backend=BACKEND_SMART_BOT,
+        desc="自动压缩触发阈值：contextTokens > contextWindow - reserveTokens（compaction.reserveTokens）",
+        unit="tokens", default="16384", min=1024, max=65536, step=1024,
+        note="必须小于上下文窗口；下一次拉取生效",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "SMART_BOT_COMPACTION_KEEP_RECENT_TOKENS", "压缩保留最近 token", "上下文与压缩", "int",
+        backend=BACKEND_SMART_BOT,
+        desc="压缩后保留最近多少 token 的对话（compaction.keepRecentTokens）",
+        unit="tokens", default="20000", min=1024, max=131072, step=1024,
+        note="下一次拉取生效",
+        effect=IMMEDIATE,
     ),
     # ---------- 五之三、业务 MCP 配置 ----------
     Spec(
@@ -326,24 +363,113 @@ SPECS: tuple[Spec, ...] = (
     ),
     Spec(
         "SMART_BOT_MCP_SERVERS", "smart-bot MCP 白名单", "MCP 配置", "text",
+        backend=BACKEND_SMART_BOT,
         desc="只暴露这些 MCP server（逗号分隔，写配置里的键名，如 local,devicequery）",
         note="留空 = 全部非 direct_client server；仅 smart-bot 生效，下一次拉取生效",
     ),
 
-    # ---------- 六、接入密钥 ----------
+    # ---------- 九、会话与缓存（补充：上下文预算 / 历史条数） ----------
     Spec(
-        "MCP_API_KEY", "MCP 访问密钥", "接入密钥", "secret",
-        desc="调用 Java 侧车 MCP 接口的 Bearer 令牌",
-        note="改动后要等新的 MCP 连接才生效",
+        "LOOP_PROMPT_BUDGET", "Prompt 字符预算", "会话与缓存", "int",
+        backend=BACKEND_PYTHON,
+        desc="python 后端单轮 prompt 的字符预算（L1/L2 共用，下限 4000）",
+        unit="字符", default="60000", min=4000, max=200000, step=1000,
+        note="只影响 python 后端（L1 回答与 L2 工具循环）；smart-bot 不受影响",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "CHAT_RETENTION_DAYS", "历史保留天数", "会话与缓存", "int",
+        desc="对话历史保留天数：每天首次取用 store 时清理超过 N 天的消息与会话行",
+        unit="天", default="30", min=0, max=3650, step=1,
+        note="0 = 不清理；改完最迟次日首次清理时生效",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "CHAT_HISTORY_MESSAGES", "历史消息条数", "会话与缓存", "int",
+        desc="还原并喂给模型的历史消息条数上限（1 轮 = 2 条），同时决定内存会话保留轮数",
+        unit="条", default="24", min=2, max=200, step=2,
+        note="下一次加载历史/新建会话生效；smart-bot 侧另受 pi seed 上限 40 条 / 20000 字符约束",
+        effect=IMMEDIATE,
+    ),
+
+    # ---------- 十、运行与观测 ----------
+    Spec(
+        "LOOP_DISCOVER", "MCP 工具动态发现", "运行与观测", "bool",
+        backend=BACKEND_PYTHON,
+        desc="python 后端是否注册启动时动态发现的 MCP 工具（0 = 只用显式工具）",
+        default="1",
+        note="改后新会话生效（重建工具注册表）；smart-bot 不受影响",
         effect=NEW_SESSION,
+    ),
+    Spec(
+        "CONN_SAMPLE_INTERVAL", "在线连接采样间隔", "运行与观测", "float",
+        desc="在线连接数采样并写入 t_conn_sample 的间隔",
+        unit="秒", default="60", min=10, max=3600, step=10,
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOKEN_USAGE_STREAM_OPTIONS", "流式 token 统计", "运行与观测", "bool",
+        backend=BACKEND_PYTHON,
+        desc="流式请求是否带 stream_options.include_usage（服务端不认时关掉）",
+        default="1",
+        note="关掉后 token 用量退化为本地估算",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_PROBE_ENABLED", "逐跳探活开关", "运行与观测", "bool",
+        desc="是否后台采样逐跳探活（样本存进程内存，不落库）",
+        default="1",
+        note="多实例部署时除一台外其余关闭；关闭后采样任务空转、不探测",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_PROBE_INTERVAL", "逐跳探活间隔", "运行与观测", "float",
+        desc="逐跳探活采样间隔（秒）",
+        unit="秒", default="10", min=5, max=300, step=1,
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_SIDECAR_URL", "sidecar 探针地址", "运行与观测", "text",
+        desc="sidecar 这一跳的探测地址",
+        note="留空 = 取 MCP_BASE_URL 的 origin",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_AGENT_URL", "agent 探针地址", "运行与观测", "text",
+        desc="agent 自身 /admin/api/ping 的探测地址",
+        note="留空 = 自动尝试 8001 / 8000",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_PLATFORM_URL", "平台合成探针地址", "运行与观测", "text",
+        desc="园区中台合成探针地址（近 5 分钟无真实流量时才用）",
+        note="留空 = 只认 sidecar 上报的真实样本",
+        effect=IMMEDIATE,
+    ),
+    Spec(
+        "TOPOLOGY_FRONTEND_URL", "前端站点探针地址", "运行与观测", "text",
+        desc="前端站点可达性探测地址（服务端主动 GET，写入 hop=frontend）",
+        note="留空 = 无样本标 down",
+        effect=IMMEDIATE,
+    ),
+
+    # ---------- 十一、MCP 配置（补充：场景 MCP 地址） ----------
+    Spec(
+        "SCENE_MCP_URL", "场景 MCP 地址", "MCP 配置", "text",
+        desc="场景控制的 MCP 完整地址（覆盖配置文件里的 scene 条目）",
+        note="留空 = 回退配置文件 config/mcp_servers.yaml 的 scene 条目；改后下一轮场景判定生效",
+        effect=IMMEDIATE,
     ),
 )
 
 _SPEC_BY_NAME: dict[str, Spec] = {s.name: s for s in SPECS}
 
 # 按 group 的展示顺序
+# 展示顺序：AGENT_BACKEND 是总开关（决定下面哪些项适用），单独放第一组；
+# smart-bot 专属项紧跟其后（python 后端下该组为空，不显示）。
 GROUP_ORDER: tuple[str, ...] = (
-    "知识库检索", "模型", "超时", "会话与缓存", "灰度", "Agent 后端", "MCP 配置", "接入密钥",
+    "后端选择", "smart-bot 配置", "知识库检索", "模型", "上下文与压缩", "超时", "会话与缓存",
+    "MCP 配置", "运行与观测",
 )
 
 # 进程内唯一事实：库里的覆盖值。
@@ -555,11 +681,12 @@ def _fmt(number: float) -> str:
 # 写入
 # ==================================================================
 
-def set_many(patch: dict[str, str]) -> list[str]:
+def set_many(patch: dict[str, str], *, client: str = "") -> list[str]:
     """批量写入。整批校验通过才写库，任何一项不合法就整批拒绝。
 
     先校验 → 再写库 → 最后刷内存。库写成功之前内存不动，
     避免"页面显示成功但重启丢失"。
+    `client` 是调用方标识（IP），写进变更日志表，方便追是谁改的。
     """
     if not isinstance(patch, dict) or not patch:
         raise ConfigError("", "没有要保存的配置项")
@@ -587,10 +714,10 @@ def set_many(patch: dict[str, str]) -> list[str]:
     reload()
 
     for name in normalized:
-        logger.info(
-            "[runtime-config] 配置变更 %s: %s -> %s",
-            name, _log_value(name, before[name]), _log_value(name, normalized[name]),
-        )
+        old_text = _audit_value(name, before[name])
+        new_text = _audit_value(name, normalized[name])
+        logger.info("[runtime-config] 配置变更 %s: %s -> %s", name, old_text, new_text)
+        _record_change(name, old_text, new_text, "set", client)
     logger.info(
         "[runtime-config] 本次共写入 %d 项: %s",
         len(normalized), ", ".join(normalized),
@@ -598,17 +725,19 @@ def set_many(patch: dict[str, str]) -> list[str]:
     return list(normalized)
 
 
-def clear(name: str) -> None:
+def clear(name: str, *, client: str = "") -> None:
     """删掉一项的覆盖值，回落到 .env / 代码默认。"""
     if name not in _SPEC_BY_NAME:
         raise ConfigError(name, "不是可配置项")
     before = get(name)
     store.remove(name)
     reload()
+    old_text = _audit_value(name, before)
     logger.info(
         "[runtime-config] 清除覆盖 %s（原覆盖值 %s，回落 .env / 代码默认）",
-        name, _log_value(name, before),
+        name, old_text,
     )
+    _record_change(name, old_text, "∅（回落 .env）", "clear", client)
 
 
 # ==================================================================
@@ -686,21 +815,89 @@ def _log_value(name: str, value: str) -> str:
     return "∅" if value == "" else value
 
 
+# JSON 配置里这些名字的字段按密钥处理（例如 MCP_SERVERS_JSON 里外部 MCP 的 headers）
+_SECRET_FIELD_HINTS = ("key", "token", "secret", "password", "authorization", "cookie")
+
+
+def _redact_json(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: ("***" if any(hint in str(key).lower() for hint in _SECRET_FIELD_HINTS) else _redact_json(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_json(item) for item in value]
+    return value
+
+
+def _audit_value(name: str, value: str, limit: int = 500) -> str:
+    """写日志和变更表时用的值：密钥打码、JSON 内的敏感字段打码、过长截断。"""
+    spec = _SPEC_BY_NAME.get(name)
+    if spec is not None and spec.kind == "secret":
+        return "已配置" if value else "未配置"
+    if value == "":
+        return "∅"
+    if spec is not None and spec.kind == "json":
+        try:
+            value = json.dumps(_redact_json(json.loads(value)), ensure_ascii=False)
+        except ValueError:
+            pass  # 不合法 JSON 不该出现在库里，原样截断即可
+    if len(value) <= limit:
+        return value
+    return value[:limit] + f"…（共 {len(value)} 字符）"
+
+
+def _record_change(name: str, old_text: str, new_text: str, action: str, client: str) -> None:
+    """写审计表。写失败只告警，不回滚已经生效的配置。"""
+    try:
+        store.append_log(name, old_text, new_text, action, client)
+    except Exception as exc:  # 审计表异常不该让保存失败
+        logger.warning("[runtime-config] 写变更记录失败（忽略）: %s", exc)
+
+
+def recent_changes(limit: int = 100, name: str | None = None) -> list[dict[str, Any]]:
+    """最近的配置变更记录，供后台接口查看。"""
+    return store.load_logs(limit=limit, name=name)
+
+
+def log_effective(tag: str = "启动") -> None:
+    """把当前全部生效值打一行日志（密钥打码），确认设置真的被进程读到了。"""
+    parts = [
+        f"{spec.name}={_audit_value(spec.name, get(spec.name), limit=120)}"
+        for spec in visible_specs()
+    ]
+    logger.info(
+        "[runtime-config] 当前生效配置（%s，共 %d 项）: %s",
+        tag, len(parts), "; ".join(parts),
+    )
+
+
 def _mask(value: str) -> str:
     """密钥只回"已配置 / 未配置"，绝不回原文。"""
     return "已配置" if value else "未配置"
 
 
-def visible_specs() -> tuple[Spec, ...]:
-    """页面上展示的配置项。
+def active_backend() -> str:
+    """当前生效的 Agent 后端：`python` 或 `smart-bot`（读 AGENT_BACKEND，认不出按 python）。"""
+    raw = (get("AGENT_BACKEND") or "").strip().lower()
+    return BACKEND_SMART_BOT if raw == BACKEND_SMART_BOT else BACKEND_PYTHON
 
-    `hidden=True` 的项不出现在接口返回里，但仍然：
-    - 留在白名单内，`PUT /admin/api/config` 依然能改，校验依然生效；
-    - 照常回写 `os.environ`，业务代码照常读取。
 
-    这样"后台先留着、页面先不放"只是展示层的事，不用把注册表删一条。
+def visible_specs(backend: str | None = None) -> tuple[Spec, ...]:
+    """当前后端下页面上展示的配置项。
+
+    - `hidden=True` 的项不出现在接口返回里，但仍留在白名单里、照常生效；
+    - `backend` 只属于另一套后端的项（例如 AGENT_BACKEND=python 时的 SMART_BOT_*、
+      上下文窗口、压缩阈值）也不展示，避免在页面上配置用不到的项。
+
+    隐藏只是展示层的事：白名单校验仍然接受这些键，值照常存库，切回对应后端就能看到/生效。
     """
-    return tuple(spec for spec in SPECS if not spec.hidden)
+    current = active_backend() if backend is None else backend
+    return tuple(
+        spec
+        for spec in SPECS
+        if not spec.hidden and (spec.backend == BACKEND_BOTH or spec.backend == current)
+    )
 
 
 def _shown_value(spec: Spec, current: str) -> str:
@@ -754,14 +951,17 @@ def snapshot() -> list[dict[str, Any]]:
             # 是否被运行时覆盖（页面上标「已改」）
             "overridden": overridden,
             "readonly": False,
+            "pinned": spec.pinned,
         })
     return items
 
 
 def groups() -> list[dict[str, Any]]:
-    """按组返回，顺序固定，前端直接渲染左侧导航。"""
+    """按组返回，顺序固定，前端直接渲染左侧导航（置顶项不进分组）。"""
     bucket: dict[str, list[dict[str, Any]]] = {g: [] for g in GROUP_ORDER}
     for item in snapshot():
+        if item["pinned"]:
+            continue
         bucket.setdefault(item["group"], []).append(item)
     return [
         {"name": name, "items": bucket[name]}
@@ -770,8 +970,19 @@ def groups() -> list[dict[str, Any]]:
     ]
 
 
+def pinned_group() -> dict[str, Any] | None:
+    """置顶显示的配置项（目前只有 AGENT_BACKEND 总开关），固定渲染在配置页最上方。
+
+    返回 `{"name": 分组名, "items": [...]}`；当前后端下没有可见的置顶项时返回 None。
+    """
+    items = [item for item in snapshot() if item["pinned"]]
+    if not items:
+        return None
+    return {"name": items[0]["group"], "items": items}
+
+
 def reload_targets(names: Iterable[str]) -> set[str]:
-    """哪些重建动作需要触发（llm / rollout）。"""
+    """哪些重建动作需要触发（目前只有 llm）。"""
     targets: set[str] = set()
     for name in names:
         spec = _SPEC_BY_NAME.get(name)
@@ -783,14 +994,14 @@ def reload_targets(names: Iterable[str]) -> set[str]:
 # ==================================================================
 # 重建钩子
 # ==================================================================
-# 有些配置值改了之后，已经构造好的对象还持有旧快照（LLM 单例、灰度单例）。
+# 有些配置值改了之后，已经构造好的对象还持有旧快照（LLM 单例等）。
 # 重建动作属于 app 层，这里只留注册表，避免 runtime_config 反向依赖 app。
 
 _RELOAD_HOOKS: dict[str, Any] = {}
 
 
 def register_reload_hook(kind: str, hook: Any) -> None:
-    """注册某个重建动作（`llm` / `rollout`）。app 启动时调用。"""
+    """注册某个重建动作（`llm`）。app 启动时调用。"""
     _RELOAD_HOOKS[kind] = hook
 
 

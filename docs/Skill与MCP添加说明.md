@@ -246,7 +246,7 @@ mcp_servers:
    - 改 `config/mcp_servers.yaml` 内容：agentic-app 每次被拉取时重新读取文件，smart-bot 在下一次拉取（默认 ≤30 秒）生效；
    - 改 `.env` 的 `MCP_SERVERS_FILE` 路径或 Compose 环境变量：需要重启/重建 agentic-app（Compose 用 `docker compose up -d`）；
    - 改配置页 `MCP_SERVERS_JSON`：保存后下一次拉取生效；
-   - 改 `MCP_API_KEY`：要同时保证 sidecar 与 agentic-app 的值一致；配置中心只改 agentic-app 侧，不能替代 sidecar 的 `.env` 修改（详见安全配置说明）。
+   - 改 `MCP_API_KEY`：只能改 `deploy/.env`（配置中心不含该项、不入库），改完重建 agentic-app、smart-bot 与 mcp-sidecar，保证两边同值（详见安全配置说明）。
 6. **检查日志与调用**：
    - smart-bot 日志应出现 `config applied -- ... mcp=<数量> [server...]`，且 server 列表包含新 key；失败会有 `config pull failed`；
    - 工具名格式为 `mcp__<server>__<tool>`；用一句会触发该工具的问题验证；
@@ -274,4 +274,4 @@ mcp_servers:
 | 加了 MCP 但工具调用 401 | 检查 agentic-app 与 mcp-sidecar 的 `MCP_API_KEY` 是否一致且非空；外部 HTTP MCP 检查自己的 header；改完需重建相关容器 |
 | stdio MCP 报 command 不存在 | `command` 必须在 smart-bot 容器/宿主机的 PATH 中；确认镜像/环境已安装对应命令，且 `args` 是字符串数组 |
 | 改了 `mcp_servers.yaml` 没生效 | 等待 smart-bot 下一次拉取（默认 30 秒）或重启；如果改的是 `MCP_SERVERS_FILE` 路径或 Compose env，需要重建 agentic-app；同时检查配置中心 `MCP_SERVERS_JSON` 是否覆盖了文件 |
-| 改了 `MCP_API_KEY` 后 MCP 401 | 配置中心改的只是 agentic-app 侧生效值，sidecar 仍读自己的 `.env`；同步修改 `deploy/.env` 并重建，或清除配置中心覆盖，详见 [`../deploy/安全配置说明.md`](../deploy/安全配置说明.md) |
+| 改了 `MCP_API_KEY` 后 MCP 401 | 该 key 只在 `deploy/.env` 维护（配置中心不含此项、不入库）；确认 agentic-app 与 mcp-sidecar 用了同一个新值并都已重建，详见 [`../deploy/安全配置说明.md`](../deploy/安全配置说明.md) |

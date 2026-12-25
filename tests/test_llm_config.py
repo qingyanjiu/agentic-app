@@ -1,6 +1,12 @@
 # -*- coding: utf-8 -*-
 """LLM 配置测试：环境变量覆盖、默认值回退、思考开关（纯函数/构造，不发起请求）。"""
-from models.llm import build_model_config, resolve_reasoning_effort, resolve_thinking
+from models.llm import (
+    ChatClient,
+    build_model_config,
+    resolve_max_tokens,
+    resolve_reasoning_effort,
+    resolve_thinking,
+)
 
 
 def test_model_config_wins(monkeypatch):
@@ -168,3 +174,27 @@ def test_third_party_openai_compatible_vendor_only_needs_config(monkeypatch):
     # off = 不传该字段：换别家时不会因为多带了 reasoning_effort / thinking 被 400
     assert client.reasoning_effort == ""
     assert client.extra_body is None
+
+
+# ------------------------------------------------------------
+# LLM_MAX_TOKENS：单次回复最大输出 token（运行时配置「最大输出」）
+# ------------------------------------------------------------
+def test_max_tokens_default(monkeypatch):
+    monkeypatch.delenv("LLM_MAX_TOKENS", raising=False)
+    assert resolve_max_tokens() == 8192
+
+
+def test_max_tokens_from_env(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_TOKENS", "2048")
+    assert resolve_max_tokens() == 2048
+
+
+def test_max_tokens_invalid_falls_back(monkeypatch):
+    for value in ("", "abc", "0", "-1"):
+        monkeypatch.setenv("LLM_MAX_TOKENS", value)
+        assert resolve_max_tokens() == 8192
+
+
+def test_chat_client_uses_configured_max_tokens(monkeypatch):
+    monkeypatch.setenv("LLM_MAX_TOKENS", "1234")
+    assert ChatClient(build_model_config()).max_tokens == 1234

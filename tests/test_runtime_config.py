@@ -40,7 +40,9 @@ def cfg(tmp_path, monkeypatch):
 # ============================================================
 
 def test_registry_has_expected_items():
-    assert len(rc.SPECS) == 40
+    assert len(rc.SPECS) == 53
+    # 采样温度按设计固定 0（models/llm.py 的 TEMPERATURE），不作为动态配置
+    assert "LLM_TEMPERATURE" not in rc._SPEC_BY_NAME
 
 
 def test_smart_bot_l1_route_specs_are_configured():
@@ -78,7 +80,7 @@ def test_every_secret_item_is_kind_secret():
     不能按 "KEY" 子串判断——`KB_KEYWORD_WEIGHT` 里也有，但它是权重。
     """
     for spec in rc.SPECS:
-        if spec.name.endswith("_API_KEY") or spec.name == "MCP_API_KEY":
+        if spec.name.endswith("_API_KEY"):
             assert spec.kind == "secret", spec.name
 
 
@@ -162,9 +164,9 @@ def test_validate_bool_normalizes_to_1_0():
 
 
 def test_validate_enum_accepts_only_options():
-    assert rc.validate("AGENT_MODE", "loop") == "loop"
+    assert rc.validate("AGENT_BACKEND", "smart-bot") == "smart-bot"
     with pytest.raises(rc.ConfigError):
-        rc.validate("AGENT_MODE", "turbo")
+        rc.validate("AGENT_BACKEND", "turbo")
 
 
 def test_validate_mcp_servers_json():
@@ -191,7 +193,7 @@ def test_validate_mcp_servers_json():
 
 def test_validate_empty_is_always_legal():
     """空串是有语义的值：清除覆盖、关闭通道、不传该参数。"""
-    for name in ("KB_TOP_K", "KB_SCORE_THRESHOLD", "LLM_API_KEY", "AGENT_MODE"):
+    for name in ("KB_TOP_K", "KB_SCORE_THRESHOLD", "LLM_API_KEY", "AGENT_BACKEND"):
         assert rc.validate(name, "") == ""
 
 
@@ -289,14 +291,14 @@ def test_clear_restores_original_env_value(cfg, monkeypatch):
 # ============================================================
 
 def test_survives_process_restart(cfg):
-    rc.set_many({"KB_TOP_K": "8", "AGENT_MODE": "loop"})
+    rc.set_many({"KB_TOP_K": "8", "AGENT_BACKEND": "smart-bot"})
 
     # 模拟重启：丢掉内存，只留库
     rc.reset_for_tests()
     rc.reload()
 
     assert rc.get("KB_TOP_K") == "8"
-    assert rc.get("AGENT_MODE") == "loop"
+    assert rc.get("AGENT_BACKEND") == "smart-bot"
 
 
 def test_reload_ignores_unknown_rows_in_db(cfg):
@@ -354,12 +356,20 @@ def test_snapshot_marks_overridden(cfg):
 
 def test_groups_follow_fixed_order(cfg):
     names = [group["name"] for group in rc.groups()]
-    assert names == list(rc.GROUP_ORDER)
+    present = {spec.group for spec in rc.visible_specs() if not spec.pinned}
+    assert names == [name for name in rc.GROUP_ORDER if name in present]
+    # 默认 python 后端：只有 smart-bot 用的「上下文与压缩」「smart-bot 配置」不出现
+    assert "上下文与压缩" not in names
+    assert "smart-bot 配置" not in names
+    # 总开关是置顶项，不进左侧分组
+    assert "后端选择" not in names
 
 
 def test_groups_partition_all_items(cfg):
     total = sum(len(group["items"]) for group in rc.groups())
-    assert total == len(rc.visible_specs())
+    pinned = rc.pinned_group()
+    assert pinned is not None
+    assert total + len(pinned["items"]) == len(rc.visible_specs())
 
 
 
@@ -388,9 +398,8 @@ def test_hidden_items_keep_validation(cfg):
 # 重建钩子
 # ============================================================
 
-def test_reload_targets_flags_llm_and_rollout():
+def test_reload_targets_flags_llm_only():
     assert rc.reload_targets(["LLM_MODEL"]) == {rc.RELOAD_LLM}
-    assert rc.reload_targets(["AGENT_MODE"]) == {rc.RELOAD_ROLLOUT}
     # Agent 后端开关是每轮实时读取的，不需要重建任何单例
     assert rc.reload_targets(["AGENT_BACKEND"]) == set()
     assert rc.reload_targets(["KB_TOP_K", "MCP_CALL_TIMEOUT"]) == set()
@@ -417,12 +426,13 @@ def test_mcp_and_prompt_db_specs():
     assert rc._SPEC_BY_NAME["SMART_BOT_MCP_SERVERS"].hidden is False
     prompt = rc._SPEC_BY_NAME["SMART_BOT_SYSTEM_PROMPT"]
     assert prompt.kind == "text"
-    assert prompt.group == "Agent 后端"
+    assert prompt.group == "smart-bot 配置"
     assert prompt.hidden is False
     assert prompt.multiline is True
 
 
 def test_mcp_and_prompt_visible_in_snapshot(cfg):
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
     items = {item["key"]: item for item in rc.snapshot()}
     assert items["MCP_SERVERS_JSON"]["type"] == "json"
     assert items["MCP_SERVERS_JSON"]["multiline"] is False
@@ -574,12 +584,16 @@ def test_enum_value_falls_back_to_default_in_snapshot(cfg):
 def test_numeric_value_falls_back_to_default_in_snapshot(cfg):
     """数字项没配置时页面要显示数值，不能是空输入框。"""
     items = {item["key"]: item for item in rc.snapshot()}
-    assert items["LLM_TEMPERATURE"]["value"] == "0"
     assert items["LLM_MAX_TOKENS"]["value"] == "8192"
     assert items["KB_TOP_K"]["value"] == "10"
     assert items["SESSION_TTL_SECONDS"]["value"] == "1800"
     # 展示值回落不等于被覆盖
-    assert items["LLM_TEMPERATURE"]["overridden"] is False
+    assert items["LLM_MAX_TOKENS"]["overridden"] is False
+    # 上下文窗口只对 smart-bot 生效，python 后端的页面里不展示
+    assert "LLM_CONTEXT_WINDOW" not in items
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    smart_items = {item["key"]: item for item in rc.snapshot()}
+    assert smart_items["LLM_CONTEXT_WINDOW"]["value"] == "128000"
 
 
 def test_text_and_secret_do_not_fall_back(cfg):
@@ -587,3 +601,165 @@ def test_text_and_secret_do_not_fall_back(cfg):
     items = {item["key"]: item for item in rc.snapshot()}
     assert items["LLM_BASE_URL"]["value"] == ""
     assert items["LLM_API_KEY"]["value"] == "未配置"
+
+
+# ============================================================
+# 变更记录（t_runtime_config_log）
+# ============================================================
+
+def test_set_many_writes_change_log_with_client(cfg):
+    rc.set_many({"KB_TOP_K": "8"}, client="10.1.2.3")
+    rc.set_many({"KB_TOP_K": "12"}, client="10.1.2.4")
+    rows = rc.recent_changes(name="KB_TOP_K")
+    assert len(rows) == 2
+    assert (rows[0]["old_value"], rows[0]["new_value"], rows[0]["client"]) == ("8", "12", "10.1.2.4")
+    assert (rows[1]["old_value"], rows[1]["new_value"], rows[1]["client"]) == ("∅", "8", "10.1.2.3")
+    assert rows[0]["action"] == "set"
+
+
+def test_clear_writes_change_log(cfg):
+    rc.set_many({"KB_TOP_K": "8"}, client="10.1.2.3")
+    rc.clear("KB_TOP_K", client="10.9.9.9")
+    rows = rc.recent_changes(name="KB_TOP_K")
+    assert rows[0]["action"] == "clear"
+    assert rows[0]["old_value"] == "8"
+    assert rows[0]["client"] == "10.9.9.9"
+
+
+def test_change_log_masks_secret_and_json_credentials(cfg):
+    import json as _json
+
+    rc.set_many({"LLM_API_KEY": "sk-top-secret"}, client="1.1.1.1")
+    assert "sk-top-secret" not in str(rc.recent_changes())
+    assert "已配置" in str(rc.recent_changes())
+
+    payload = {
+        "mcp_base_url": "http://mcp-sidecar:2223/mcp",
+        "mcp_servers": {
+            "ext": {"url": "http://ext.example/mcp", "headers": {"Authorization": "Bearer abc123", "X-Api-Key": "k-1"}}
+        },
+    }
+    rc.set_many({"MCP_SERVERS_JSON": _json.dumps(payload)}, client="1.1.1.1")
+    joined = str(rc.recent_changes(name="MCP_SERVERS_JSON"))
+    assert "abc123" not in joined and "k-1" not in joined
+    assert "mcp-sidecar" in joined
+
+
+def test_log_effective_masks_secret_values(cfg, caplog):
+    rc.set_many({"LLM_API_KEY": "sk-secret-value", "KB_TOP_K": "7"})
+    with caplog.at_level(logging.INFO):
+        rc.log_effective("测试")
+    text = caplog.text
+    assert "当前生效配置（测试" in text
+    assert "KB_TOP_K=7" in text
+    assert "LLM_API_KEY=已配置" in text
+    assert "sk-secret-value" not in text
+
+
+# ============================================================
+# 按 Agent 后端过滤可见配置项
+# ============================================================
+
+def test_smart_bot_only_items_hidden_for_python_backend(cfg, monkeypatch):
+    monkeypatch.delenv("AGENT_BACKEND", raising=False)
+    keys = {item["key"] for item in rc.snapshot()}
+    for key in (
+        "LLM_CONTEXT_WINDOW",
+        "SMART_BOT_COMPACTION_RESERVE_TOKENS",
+        "SMART_BOT_COMPACTION_KEEP_RECENT_TOKENS",
+        "SMART_BOT_AGENT_URL",
+        "SMART_BOT_SYSTEM_PROMPT",
+        "SMART_BOT_L1_ROUTING",
+        "SMART_BOT_L1_ROUTE_MAX_SERVERS",
+        "SMART_BOT_L1_SESSION_MAX_SERVERS",
+        "SMART_BOT_L1_FALLBACK_SERVERS",
+        "SMART_BOT_SESSION_TTL_SECONDS",
+        "SMART_BOT_MCP_STARTUP_WAIT_MS",
+        "SMART_BOT_MCP_SERVERS",
+    ):
+        assert key not in keys, key
+        assert key in rc._SPEC_BY_NAME  # 只是页面不展示，白名单仍在
+    # python 后端专属项都在
+    assert {"LLM_THINKING", "LLM_REASONING_EFFORT", "LOOP_PROMPT_BUDGET", "LOOP_DISCOVER",
+            "DEVICE_CACHE_TTL", "TOKEN_USAGE_STREAM_OPTIONS",
+            "MCP_CONNECT_TIMEOUT", "LOOP_TOOL_TIMEOUT"} <= keys
+    # 总开关是置顶项；smart-bot 专属分组整体不显示
+    groups = {g["name"]: g["items"] for g in rc.groups()}
+    assert [item["key"] for item in rc.pinned_group()["items"]] == ["AGENT_BACKEND"]
+    assert "smart-bot 配置" not in groups
+
+
+def test_python_only_items_hidden_for_smart_bot_backend(cfg):
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    keys = {item["key"] for item in rc.snapshot()}
+    for key in (
+        "LLM_THINKING",
+        "LLM_REASONING_EFFORT",
+        "MCP_CONNECT_TIMEOUT",
+        "LOOP_TOOL_TIMEOUT",
+        "DEVICE_CACHE_TTL",
+        "LOOP_PROMPT_BUDGET",
+        "LOOP_DISCOVER",
+        "TOKEN_USAGE_STREAM_OPTIONS",
+    ):
+        assert key not in keys, key
+    assert {
+        "LLM_CONTEXT_WINDOW",
+        "SMART_BOT_COMPACTION_RESERVE_TOKENS",
+        "SMART_BOT_COMPACTION_KEEP_RECENT_TOKENS",
+        "SMART_BOT_AGENT_URL",
+        "SMART_BOT_SYSTEM_PROMPT",
+        "SMART_BOT_L1_ROUTING",
+        "SMART_BOT_L1_ROUTE_MAX_SERVERS",
+        "SMART_BOT_L1_SESSION_MAX_SERVERS",
+        "SMART_BOT_L1_FALLBACK_SERVERS",
+        "SMART_BOT_SESSION_TTL_SECONDS",
+        "SMART_BOT_MCP_STARTUP_WAIT_MS",
+        "SMART_BOT_MCP_SERVERS",
+    } <= keys
+    # 共用项仍在（两个后端都读）
+    assert {"AGENT_BACKEND", "LLM_MODEL", "MCP_CALL_TIMEOUT", "MCP_BASE_URL", "KB_TOP_K",
+            "SESSION_TTL_SECONDS", "CHAT_HISTORY_MESSAGES", "SCENE_MCP_URL"} <= keys
+    groups = {g["name"]: g["items"] for g in rc.groups()}
+    assert "上下文与压缩" in groups
+    assert [item["key"] for item in rc.pinned_group()["items"]] == ["AGENT_BACKEND"]
+    assert len(groups["smart-bot 配置"]) == 8
+
+
+def test_backend_hidden_items_stay_configurable(cfg):
+    """按后端隐藏只是展示层：python 后端下改 SMART_BOT_* 仍然允许、照样存库。"""
+    saved = rc.set_many({"SMART_BOT_L1_ROUTING": "0", "LLM_CONTEXT_WINDOW": "64000"})
+    assert saved == ["SMART_BOT_L1_ROUTING", "LLM_CONTEXT_WINDOW"]
+    assert rc.get("SMART_BOT_L1_ROUTING") == "0"
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    items = {item["key"]: item for item in rc.snapshot()}
+    assert items["SMART_BOT_L1_ROUTING"]["value"] == "0"
+    assert items["SMART_BOT_L1_ROUTING"]["overridden"] is True
+    assert items["LLM_CONTEXT_WINDOW"]["value"] == "64000"
+
+
+def test_backend_specs_cover_known_keys(cfg):
+    """backend 字段只能是 both / python / smart-bot，且 python 后端不会同时是 smart-bot 专属。"""
+    for spec in rc.SPECS:
+        assert spec.backend in (rc.BACKEND_BOTH, rc.BACKEND_PYTHON, rc.BACKEND_SMART_BOT), spec.name
+    assert rc.active_backend() == "python"
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    assert rc.active_backend() == "smart-bot"
+
+
+def test_agent_backend_switch_is_pinned_above_groups(cfg):
+    """AGENT_BACKEND 是总开关（决定后面哪些项适用），作为置顶项渲染在配置页最上方。"""
+    pinned = rc.pinned_group()
+    assert pinned is not None
+    assert pinned["name"] == "后端选择"
+    assert [item["key"] for item in pinned["items"]] == ["AGENT_BACKEND"]
+    # 不进左侧分组；python 后端下第一组是知识库检索
+    assert rc.groups()[0]["name"] == "知识库检索"
+    assert all(g["name"] != "后端选择" for g in rc.groups())
+    # smart-bot 后端下置顶项仍是开关本身，smart-bot 专属项成第一组
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    smart_pinned = rc.pinned_group()
+    assert [item["key"] for item in smart_pinned["items"]] == ["AGENT_BACKEND"]
+    smart_groups = rc.groups()
+    assert smart_groups[0]["name"] == "smart-bot 配置"
+    assert len(smart_groups[0]["items"]) == 8

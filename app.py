@@ -127,14 +127,16 @@ app.include_router(smart_bot_config_router)
 # 只有显式 CHAT_READ_API=1 才注册路由；生产经 sidecar 的 /chat/sessions/** 代理访问。
 # 实现见 chat_api.py。
 # ============================================================
-if (os.getenv("CHAT_READ_API") or "").strip().lower() not in ("", "0", "false", "off", "no"):
-    from chat_api import build_chat_router
+from chat_api import build_chat_router, chat_read_api_enabled
 
+if chat_read_api_enabled():
     app.include_router(build_chat_router())
     logger.info(
         "[startup] 会话历史只读接口已挂载: "
         "GET /chat/sessions/{user_id}/{session_id}/messages"
     )
+else:
+    logger.info("[startup] 会话历史只读接口未挂载（CHAT_READ_API=0）")
 
 # 默认对外只有 WS /chat 和 WS /gen_doc；上面那个只读历史接口要 CHAT_READ_API=1 才挂。
 # 报告下载主路径是 WS /gen_doc 的 download_report action（按 base64 分块推回），
@@ -191,16 +193,7 @@ def _rebuild_llm() -> None:
     logger.info("[startup] 模型已按运行时配置重建: %s", llm_factory.config["model_name"])
 
 
-def _rebuild_rollout() -> None:
-    """配置中心保存了运行模式 / 灰度之后重建分流单例。"""
-    from agent.loop.rollout import reset_rollout
-
-    reset_rollout()
-    logger.info("[startup] 灰度分流已按运行时配置重建")
-
-
 _runtime_config.register_reload_hook("llm", _rebuild_llm)
-_runtime_config.register_reload_hook("rollout", _rebuild_rollout)
 
 # 全局模型：配置全部来自环境变量，见 models/llm.py 模块注释
 llm_factory = CustomLLMFactory()
@@ -301,14 +294,6 @@ async def startup():
             )
     else:
         logger.info("[startup] LOOP_DISCOVER=0，跳过 MCP 工具发现")
-    # 启动级路由：AGENT_MODE=loop 全量走新链路 / legacy 全走旧逻辑 / auto 走灰度
-    # 只影响路由判定，不改变任何链路内部行为；改完重启生效
-    try:
-        from agent.loop.rollout import get_rollout
-
-        logger.info(f"[startup] 路由模式: {get_rollout().describe()}")
-    except Exception as e:  # noqa: BLE001 日志不该带崩启动
-        logger.warning(f"[startup] 读取路由模式失败: {type(e).__name__} {e}")
     # Agent 后端开关（AGENT_BACKEND=python 走现有 loop，smart-bot 走 SMART_BOT agent 服务）
     try:
         from agent.backend import describe as describe_backend
@@ -316,6 +301,11 @@ async def startup():
         logger.info(f"[startup] Agent 后端: {describe_backend()}")
     except Exception as e:  # noqa: BLE001 日志不该带崩启动
         logger.warning(f"[startup] 读取 Agent 后端失败: {type(e).__name__} {e}")
+    # 打一行当前全部生效配置（密钥打码），确认设置确实被本进程读到
+    try:
+        _runtime_config.log_effective("启动")
+    except Exception as e:  # noqa: BLE001 日志不该带崩启动
+        logger.warning(f"[startup] 打印生效配置失败: {type(e).__name__} {e}")
     _start_prewarm()
     # 会话池监控：与预热无关，PREWARM_ON_STARTUP=0 时也要开
     _prewarm_tasks.append(asyncio.create_task(_watch_session_pool()))
@@ -507,18 +497,20 @@ def _scene_mcp_url() -> str:
     没配置时返回空串，分流逻辑据此关闭场景自动识别。
     """
     global _scene_url_cache
+    configured = (_runtime_config.get("SCENE_MCP_URL") or "").strip()
+    if configured:
+        return configured
     if _scene_url_cache is not None:
         return _scene_url_cache
-    url = os.getenv("SCENE_MCP_URL")
-    if not url:
-        try:
-            # load_servers = 纯标准库版的 load_mcp_config（旧的 mcp_loader 已随 langchain 一起删掉）
-            from mcp_client.mcp_config import load_servers
-            conf = load_servers()
-            url = ((conf.get("scene") or {}).get("url")) or ""
-        except Exception as e:
-            logger.warning(f"读取 scene MCP 配置失败(仅场景控制不可用): {e}")
-            url = ""
+    url = ""
+    try:
+        # load_servers = 纯标准库版的 load_mcp_config（旧的 mcp_loader 已随 langchain 一起删掉）
+        from mcp_client.mcp_config import load_servers
+        conf = load_servers()
+        url = ((conf.get("scene") or {}).get("url")) or ""
+    except Exception as e:
+        logger.warning(f"读取 scene MCP 配置失败(仅场景控制不可用): {e}")
+        url = ""
     _scene_url_cache = url
     return url
 
@@ -1008,24 +1000,16 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
 
 
             # ============================================================
-            # Loop Agent 灰度（新链路）
-            # 命中条件与优先级见 agent/loop/rollout.py 顶部注释
-            # （AGENT_MODE / LOOP_ROLLOUT_PERCENT / LOOP_ROLLOUT_USERS，见 docs/架构文档.md 第 13 节）
-            # 任何异常都回落（loop-only 分支上没有旧链路，落到下面的一句话兜底）
+            # 业务问答（全部走业务问答链路）
+            # 任何异常都落到下面的一句话兜底
             # ============================================================
             if query:
                 try:
-                    from agent.loop.rollout import get_rollout
                     from agent.loop.ws_bridge import handle_chat as loop_handle_chat
 
-                    loop_decision = get_rollout().decide(
-                        user_id, str(session_id), payload.get("mode")
-                    )
                     # 场景追问态（上轮列了候选等用户选）优先交回场景通道：
                     # 否则 loop 会把「第三个」「这个」当成新问题，模型手上没有清单。
-                    if loop_decision.enabled and not _scene_followup_pending(
-                        user_id, session_id, query
-                    ):
+                    if not _scene_followup_pending(user_id, session_id, query):
                         from agent.backend import is_smart_bot_backend
                         from agent.loop.ws_flow import await_turn_with_stop
                         from agent.query_filter import BLOCK_REPLY, match_blocked_query
@@ -1077,9 +1061,7 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
                             )
                         else:
                             turn_task = asyncio.create_task(
-                                loop_handle_chat(
-                                    websocket, query, user_id, str(session_id), llm, loop_decision
-                                )
+                                loop_handle_chat(websocket, query, user_id, str(session_id), llm)
                             )
                             loop_handled = await await_turn_with_stop(
                                 turn_task, user_id, str(session_id), inbox, pending_payloads
@@ -1088,7 +1070,7 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
                             continue
                 except Exception as loop_err:
                     logging.error(
-                        f"[loop] 灰度链路异常，回落旧链路: {loop_err} query={query!r}",
+                        f"[loop] 业务问答链路异常，落到兜底回复: {loop_err} query={query!r}",
                         exc_info=True,
                     )
 
@@ -1190,7 +1172,7 @@ async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optiona
             # ============================================================
             # legacy 状态机已移除（loop-only 分支）
             #
-            # 走到这里说明：KB 分支没命中、loop 没接管（灰度未命中/未处理）、
+            # 走到这里说明：KB 分支没命中、loop 没接管、
             # 场景分流也没走。原来这里是 13 个业务域 Handler + LangGraph 图，
             # 现在统一交给 loop，兜底就一句话，不再回落旧链路。
             # ============================================================

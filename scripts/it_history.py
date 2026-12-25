@@ -303,7 +303,7 @@ def summarize() -> int:
         print("失败项：")
         for tid, name, _status, detail in failed:
             print(f"  - {tid} {name}: {detail}")
-    print("提示：A2（老库补列）/ A5（失败轮不落库）/ A10（AGENT_MODE 日志）"
+    print("提示：A2（老库补列）/ A5（失败轮不落库）"
           "需要改 .env 或看启动日志，脚本不碰，手工做。")
     return 1 if failed else 0
 

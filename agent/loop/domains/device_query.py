@@ -28,6 +28,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+
+import runtime_config
 import re
 import time
 
@@ -208,9 +210,16 @@ def _slot_keyword(query: str, slots: dict) -> str | None:
 # 其中只有下面几个对「过滤 + 展示 + 查详情」有用。缓存前先精简，
 # 579 条从 1.3MB 降到几十 KB，内存和后续遍历都便宜。
 
-_CACHE_TTL = float(os.getenv("DEVICE_CACHE_TTL") or 300)   # 秒，0 表示不缓存
+_CACHE_TTL: float | None = None  # 测试/手工覆盖：非 None 时优先；None = 每次读运行时配置 DEVICE_CACHE_TTL
 _SLIM_FIELDS = ("id", "code", "name", "rawName", "spaceName", "status", "syncSource")
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _cache_ttl() -> float:
+    """设备清单缓存时长（秒，0 表示不缓存）：读运行时配置 `DEVICE_CACHE_TTL`（默认 300）。"""
+    if _CACHE_TTL is not None:
+        return _CACHE_TTL
+    return runtime_config.get_float("DEVICE_CACHE_TTL", 300.0)
 
 
 def _slim(rows: list[dict]) -> list[dict]:
@@ -244,7 +253,8 @@ async def _fetch_rows(
 ) -> list[dict]:
     """拿某类型的设备行；命中缓存就直接用，refresh=True 时强制重拉并回写。"""
     cache_key = f"list:{args.get('syncSource', '*')}"
-    if not refresh and _CACHE_TTL > 0:
+    ttl = _cache_ttl()
+    if not refresh and ttl > 0:
         cached = _cache_get(cache_key)
         if cached is not None:
             logger.info(f"[device_query] 缓存命中 {cache_key}，{len(cached)} 台")
@@ -252,8 +262,8 @@ async def _fetch_rows(
 
     raw = await toolbox.call(SERVER, TOOL_LIST, args)
     rows = _slim(_rows_of(raw))
-    if _CACHE_TTL > 0:
-        _CACHE[cache_key] = (time.monotonic() + _CACHE_TTL, rows)
+    if ttl > 0:
+        _CACHE[cache_key] = (time.monotonic() + ttl, rows)
     return rows
 
 _CN_DIGITS = {

@@ -126,6 +126,7 @@ def test_eight_tables_registered():
         "t_token_usage",
         "t_conn_sample",
         "t_runtime_config",
+        "t_runtime_config_log",
         "t_smart_bot_skill",
     }
     assert "t_topology_probe" not in names

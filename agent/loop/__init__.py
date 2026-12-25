@@ -59,14 +59,15 @@ def build_registry() -> ToolRegistry:
     动态发现的部分来自 discover.warm_discovered()（startup 时预热）：
     未预热、或 MCP 不可达时为空的，此时行为与「只有显式工具」完全一致。
     """
-    from .discover import get_discovered
+    from .discover import discover_enabled, get_discovered
     from .domains import build_default_domains
 
     registry = ToolRegistry()
     for domain in build_default_domains():
         registry.add_domain(domain)
 
-    for domain in get_discovered():
+    discovered = get_discovered() if discover_enabled() else []
+    for domain in discovered:
         if domain.name in {item.name for item in registry.domains}:
             continue
         registry.add_domain(domain)

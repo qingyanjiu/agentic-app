@@ -27,10 +27,17 @@ from __future__ import annotations
 import logging
 import re
 
+import runtime_config
+
 from .govern import govern
 from .registry import DomainSpec
 from .runtime import McpToolbox
 from .types import ToolOutcome, ToolSpec
+
+
+def discover_enabled() -> bool:
+    """python 后端是否启用 MCP 工具动态发现（运行时配置 LOOP_DISCOVER，默认开）。"""
+    return runtime_config.get_bool("LOOP_DISCOVER", True)
 
 logger = logging.getLogger(__name__)
 

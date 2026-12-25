@@ -24,6 +24,7 @@
 | `LLM_BASE_URL` | 接口地址 | openai: `https://api.deepseek.com/v1`<br>ollama: `http://localhost:11434` |
 | `LLM_MODEL` | 模型名 | openai: `deepseek-flash`<br>ollama: `qwen3:8b` |
 | `LLM_API_KEY` | 密钥（唯一要填的一个） | 留空才回退旧名 `OPENAI_API_KEY`；ollama 可留空 |
+| `LLM_MAX_TOKENS` | 单次回复最大输出 token（运行时配置「最大输出」，范围 256–32768） | `8192` |
 | `LLM_REASONING_EFFORT` | `low` / `high` / `max` / `off`（off = 不传该字段） | `low` |
 | `LLM_THINKING` | `enabled` / `disabled` / `off`（off = 不传 `extra_body.thinking`） | `disabled` |
 
@@ -61,8 +62,9 @@ from dataclasses import dataclass
 from typing import AsyncIterator
 
 # 全局采样参数（与具体模型无关）
-TEMPERATURE = 0  # 0=确定性输出
-MAX_TOKENS = 4096
+TEMPERATURE = 0  # 0=确定性输出，按设计固定，不提供配置
+# 单次回复最大输出 token 的默认值；实际值读 LLM_MAX_TOKENS（见 resolve_max_tokens）
+DEFAULT_MAX_TOKENS = 8192
 
 # 关闭思考级别时允许的写法（不传 reasoning_effort，走模型默认）
 _NO_EFFORT_VALUES = {"", "off", "none", "disable", "disabled", "false"}
@@ -87,6 +89,20 @@ def _env(name: str) -> str:
     """读环境变量并去掉首尾空白；空串视为未设置（compose 的 ${VAR:-} 会传空串）。"""
     return (os.getenv(name) or "").strip()
 
+
+
+def resolve_max_tokens() -> int:
+    """当前生效的单次回复最大输出 token。
+
+    读运行时配置回写到环境变量的 `LLM_MAX_TOKENS`（SPECS 默认 8192、范围 256–32768）；
+    空串 / 非法 / 非正数回落默认值，避免把 max_tokens=0 之类的值发给服务端。
+    """
+    raw = _env("LLM_MAX_TOKENS")
+    try:
+        value = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_TOKENS
+    return value if value > 0 else DEFAULT_MAX_TOKENS
 
 def build_model_config() -> dict:
     """按环境变量组装唯一的模型配置。
@@ -171,7 +187,7 @@ class ChatClient:
         self.openai_api_base = config["model_url"]
         self.openai_api_key = config["api_key"]
         self.temperature = TEMPERATURE
-        self.max_tokens = MAX_TOKENS
+        self.max_tokens = resolve_max_tokens()
         # 只对 openai 类型生效（ollama 分支不发这两个参数）
         self.reasoning_effort = resolve_reasoning_effort(config)
         self.thinking = resolve_thinking(config)

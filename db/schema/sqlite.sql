@@ -4,7 +4,7 @@
 --
 -- SQLite 默认拆成两个库文件（见 db/database.py）：
 --   chat_history.db : chat_messages、chat_sessions
---   memory_store.db : t_chat_event、t_intent_call、t_token_usage、t_conn_sample、t_runtime_config、t_smart_bot_skill
+--   memory_store.db : t_chat_event、t_intent_call、t_token_usage、t_conn_sample、t_runtime_config、t_runtime_config_log、t_smart_bot_skill
 -- 手工初始化时请把对应段落分别执行到对应文件；全部合在一个库也能执行，但应用按两个文件读取。
 -- 运行时连接会设置 PRAGMA journal_mode=WAL、PRAGMA busy_timeout=5000。
 -- 模型里的 default= 是 Python 侧默认值，create_all 不会生成数据库 DEFAULT（chat_sessions.title 的 DEFAULT '' 除外）。
@@ -105,6 +105,19 @@ CREATE TABLE t_runtime_config (
     updated_at VARCHAR(19) NOT NULL,
     PRIMARY KEY (name)
 );
+
+CREATE TABLE t_runtime_config_log (
+    id INTEGER NOT NULL,
+    name VARCHAR(64) NOT NULL,
+    old_value TEXT NOT NULL,
+    new_value TEXT NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    client VARCHAR(128) NOT NULL,
+    changed_at VARCHAR(19) NOT NULL,
+    PRIMARY KEY (id)
+);
+CREATE INDEX ix_t_runtime_config_log_name ON t_runtime_config_log (name);
+CREATE INDEX ix_t_runtime_config_log_changed_at ON t_runtime_config_log (changed_at);
 
 CREATE TABLE t_smart_bot_skill (
     name VARCHAR(64) NOT NULL,

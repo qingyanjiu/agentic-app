@@ -157,7 +157,7 @@ def test_send_failure_does_not_break_the_turn(monkeypatch):
     """客户端断开后服务端还在推事件：send 失败要被吞掉，不能把整轮打断。
 
     线上：前端刷新 → 服务端 send_text 抛 → ASGI 报
-    `Unexpected ASGI message 'websocket.send'`，还被上层当成"灰度链路异常"重走旧链路。
+    `Unexpected ASGI message 'websocket.send'`，还被上层当成链路异常重走旧链路。
     """
     class _ClosedSocket:
         def __init__(self):

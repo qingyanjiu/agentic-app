@@ -197,6 +197,27 @@ class RuntimeConfig(Base):
     value = Column(Text, nullable=False, default="")
     updated_at = Column(String(19), nullable=False, default=now_str)
 
+
+class RuntimeConfigLog(Base):
+    """运行时配置的变更审计：每保存/清除一项写一行。
+
+    值在写入前就打好码（密钥只记「已配置 / 未配置」、JSON 里的 key/token 字段打码），
+    所以这张表可以长期留着查「什么时候谁把哪项从什么改成了什么」。
+    `name` 不设外键：配置项可能从 SPECS 里移除，历史记录要留下来。
+    """
+
+    __tablename__ = "t_runtime_config_log"
+    __table_args__ = (Index("ix_t_runtime_config_log_changed_at", "changed_at"),)
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    name = Column(String(64), nullable=False, index=True)
+    old_value = Column(Text, nullable=False, default="")
+    new_value = Column(Text, nullable=False, default="")
+    # set = 保存覆盖值；clear = 清除覆盖回落 .env
+    action = Column(String(16), nullable=False, default="set")
+    client = Column(String(128), nullable=False, default="")
+    changed_at = Column(String(19), nullable=False, default=now_str)
+
 # ============================================================
 # smart-bot agent 级 skills
 # ============================================================

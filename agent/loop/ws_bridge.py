@@ -50,11 +50,13 @@ import time
 from dataclasses import asdict
 from typing import Any
 
+import runtime_config
 from memory.chat_store import get_store
+from models.llm import build_model_config, resolve_max_tokens
 
+from .composer import prompt_budget
 from .pipeline import ChatPipeline, PipelineResult, Session
 from .router import Pending
-from .rollout import RolloutDecision
 from .usage_client import UsageTrackingClient
 
 logger = logging.getLogger(__name__)
@@ -63,9 +65,12 @@ logger = logging.getLogger(__name__)
 _sessions: dict[str, Session] = {}
 _touched: dict[str, float] = {}
 
-# 空闲多久回收（秒）。默认 30 分钟：追问/指代（「第三个」「这个」）常常要跨几分钟，
-# 5 分钟太短，用户回来就失忆了。与场景追问态共用 SESSION_TTL_SECONDS。
-SESSION_TTL = float(os.getenv("SESSION_TTL_SECONDS") or 1800)
+def _session_ttl() -> float:
+    """空闲多久回收（秒），默认 30 分钟：追问/指代（「第三个」「这个」）常跨几分钟。
+
+    每次现读运行时配置 `SESSION_TTL_SECONDS`（改完下一轮生效），与场景追问态共用。
+    """
+    return runtime_config.get_float("SESSION_TTL_SECONDS", 1800.0)
 
 _pipeline: ChatPipeline | None = None
 
@@ -89,7 +94,7 @@ async def _send(websocket: Any, payload: dict) -> bool:
 
     线上踩过：前端断开（刷新/切页）后服务端还在推事件，
     `send_text` 直接抛 → 整个 ASGI 应用报
-    `Unexpected ASGI message 'websocket.send'`，还会被上层误判成"灰度链路异常"再走一遍旧链路。
+    `Unexpected ASGI message 'websocket.send'`，还会被上层当成链路异常重走旧链路。
     这里把"对端已关闭"当成正常结束，不打断本轮处理。
     """
     try:
@@ -105,7 +110,8 @@ def get_history_messages() -> int:
 def get_session(user_id: str, session_id: str) -> Session:
     """按 user:session 取会话，顺手做一次空闲回收。"""
     now = time.time()
-    expired = [k for k, ts in _touched.items() if now - ts > SESSION_TTL]
+    ttl = _session_ttl()
+    expired = [k for k, ts in _touched.items() if now - ts > ttl]
     for key in expired:
         _sessions.pop(key, None)
         _touched.pop(key, None)
@@ -264,7 +270,6 @@ async def handle_chat(
     user_id: str,
     session_id: str,
     llm: Any,
-    decision: RolloutDecision | None = None,
 ) -> bool:
     """跑一次 Loop 链路。
 
@@ -282,9 +287,11 @@ async def handle_chat(
         await asyncio.to_thread(restore_pending, session)
     cancel = asyncio.Event()
     _active_cancels[f"{user_id}:{session_id}"] = cancel
+    model_config = build_model_config()
     logger.info(
-        f"[loop] 开始处理提问 -- {user_id}:{session_id} "
-        f"rollout={decision.reason if decision else '-'} query={query!r}"
+        f"[loop] 开始处理提问 -- {user_id}:{session_id} query={query!r} "
+        f"model={model_config.get('model_name', '-')} max_tokens={resolve_max_tokens()} "
+        f"prompt_budget={prompt_budget()}"
     )
     streamed_chars = 0
 
@@ -373,8 +380,8 @@ async def handle_chat(
     except Exception as exc:  # persist_pending 内部已兜底，这里再保险一层
         logger.warning(f"[loop] 追问态落盘异常（忽略）: {exc}")
     if result.stop_reason == "handoff":
-        # 场景控制等专用链路，交回旧流程
-        logger.info(f"[loop] handoff to legacy: {query[:40]}")
+        # 场景控制等专用链路，交回主流程的 scene 分支
+        logger.info(f"[loop] handoff to scene: {query[:40]}")
         return False
 
     # L1 直出：结构化清单单独发一个 list 事件（文本已经按追加语义发过了）。
@@ -423,7 +430,6 @@ async def handle_chat(
     logger.info(
         f"[loop] done level={result.level} reason={result.stop_reason} "
         f"escalated={result.escalated} domain={result.domain or '-'} "
-        f"query_type={result.query_type or '-'} streamed={streamed_chars} "
-        f"rollout={decision.reason if decision else '-'} query={query!r}"
+        f"query_type={result.query_type or '-'} streamed={streamed_chars} query={query!r}"
     )
     return True

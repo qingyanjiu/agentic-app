@@ -31,7 +31,7 @@
 |---|---|---|
 | `MEMORY_DB_BACKEND` | `sqlite` / `mysql`，全局持久化后端 | `sqlite` |
 | `CHAT_DB_PATH` | SQLite 文件路径；`:memory:` = 不落盘（进程内临时库，重启即丢） | `<项目根>/chat_history.db` |
-| `CHAT_RETENTION_DAYS` | 超过多少天的消息在启动时清掉；`0` = 不清理 | `30` |
+| `CHAT_RETENTION_DAYS` | 超过多少天的消息会被清掉（每天首次取用 store 时清理一次）；`0` = 不清理 | `30` |
 | `CHAT_HISTORY_MESSAGES` | 重启后还原并喂给模型的**消息条数**上限（1 轮 = 2 条） | `24` |
 
 空字符串按"未设置"处理（compose 的 `${VAR:-}` 会传空串），与 `models/llm.py` 一致。
@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import time
+from datetime import date
 from typing import Optional
 
 from sqlalchemy import delete, func, select
@@ -174,16 +175,24 @@ class ChatStore:
         history_messages: Optional[int] = None,
     ):
         self.path = resolve_db_path(path)
-        self.retention_days = (
-            _resolve_retention_days() if retention_days is None else max(0, retention_days)
-        )
-        self.history_messages = (
-            _resolve_history_messages()
-            if history_messages is None
-            else max(0, history_messages)
-        )
+        self._retention_days = retention_days
+        self._history_messages = history_messages
         self._pruned = False
         self._init_schema()
+
+    @property
+    def retention_days(self) -> int:
+        """历史保留天数：显式传入优先，否则每次读 CHAT_RETENTION_DAYS（默认 30，0 = 不清理）。"""
+        if self._retention_days is not None:
+            return max(0, self._retention_days)
+        return _resolve_retention_days()
+
+    @property
+    def history_messages(self) -> int:
+        """喂给模型的历史条数上限：显式传入优先，否则每次读 CHAT_HISTORY_MESSAGES（默认 24）。"""
+        if self._history_messages is not None:
+            return max(0, self._history_messages)
+        return _resolve_history_messages()
 
     # ------------------------------------------------------------ #
     # 底层
@@ -442,9 +451,9 @@ class NullChatStore(ChatStore):
 
     def __init__(self) -> None:  # 故意不调 super().__init__，不建库
         self.path = ":memory:"
-        self.retention_days = 0
+        self._retention_days = 0
         # 不落盘，但"喂多少条给模型"的预算仍然生效（内存会话的轮数上限跟着它走）
-        self.history_messages = _resolve_history_messages()
+        self._history_messages = None
         self._pruned = True
 
     def describe(self) -> str:
@@ -491,6 +500,8 @@ class NullChatStore(ChatStore):
 
 
 _store: Optional[ChatStore] = None
+# 每日清理的日期标记（同一进程每天只在第一次取用 store 时清理一次）
+_last_prune_day: Optional[str] = None
 
 
 def build_store(path: Optional[str] = None) -> ChatStore:
@@ -504,20 +515,35 @@ def build_store(path: Optional[str] = None) -> ChatStore:
     return ChatStore(path)
 
 
+def _maybe_prune_daily(store: ChatStore) -> None:
+    """每天首次取用 store 时按当前 `CHAT_RETENTION_DAYS` 清理一次过期历史（改配置次日生效）。"""
+    global _last_prune_day
+    today = date.today().isoformat()
+    if _last_prune_day == today:
+        return
+    _last_prune_day = today
+    try:
+        removed = store.prune()
+    except Exception as exc:  # 清理失败不能影响对话
+        logger.warning("[chat-store] 过期清理失败: %s", exc)
+        return
+    if removed:
+        logger.info("[chat-store] 清理 %s 条过期历史（保留 %s 天）",
+                    removed, store.retention_days)
+
+
 def get_store() -> ChatStore:
-    """进程单例；第一次取用时顺手做一次过期清理。"""
+    """进程单例；第一次取用时建库，并且每天首次取用时做一次过期清理。"""
     global _store
     if _store is None:
         _store = build_store()
-        removed = _store.prune()
-        if removed:
-            logger.info("[chat-store] 启动清理 %s 条过期历史（保留 %s 天）",
-                        removed, _store.retention_days)
         logger.info("[chat-store] 对话历史落盘: %s", _store.describe())
+    _maybe_prune_daily(_store)
     return _store
 
 
 def reset_store() -> None:
     """测试用：丢掉单例（下次 get_store 重新按环境变量建）。"""
-    global _store
+    global _store, _last_prune_day
     _store = None
+    _last_prune_day = None

@@ -171,8 +171,7 @@ async def handle_chat(
 ) -> bool:
     """跑一轮 SMART_BOT agent 对话；返回 True 表示已处理（调用方 continue）。
 
-    与 `ws_bridge.handle_chat` 同签名（最后一个参数在 python 后端是 RolloutDecision，
-    这里收 payload 的 mode 字符串，仅作为协议字段透传）。
+    与 `ws_bridge.handle_chat` 同签名（最后一个是 payload 的 mode 字符串，仅作为协议字段透传）。
     """
     started_at = time.time()
     key = f"{user_id}:{session_id}"

@@ -5,11 +5,12 @@
 
 响应格式与其它接口一致：`{"code": 0, "data": ..., "msg": "ok"}`。
 
-## 三个端点
+## 端点
 
-- `GET  /admin/api/config`        读全部配置（分组 + 元数据 + 当前值）
-- `PUT  /admin/api/config`        批量保存
-- `DELETE /admin/api/config/{key}` 清除某项覆盖，回落到 .env
+- `GET    /admin/api/config`         读全部配置（分组 + 元数据 + 当前值）
+- `PUT    /admin/api/config`         批量保存（同时写 t_runtime_config_log 变更记录）
+- `DELETE /admin/api/config/{key}`   清除某项覆盖，回落到 .env
+- `GET    /admin/api/config/logs`    最近的配置变更记录（谁在什么时候改了什么）
 
 密钥类在返回里只有「已配置 / 未配置」，原文永远不出服务端。
 """
@@ -45,12 +46,26 @@ def read_config() -> dict[str, Any]:
     """
     return _ok({
         "groups": runtime_config.groups(),
+        # 置顶项（AGENT_BACKEND 总开关）：不进左侧分组，页面固定渲染在最上方
+        "pinned": runtime_config.pinned_group(),
         "count": len(runtime_config.visible_specs()),
+        # 当前生效的 Agent 后端：页面按它只展示对应后端的配置项
+        "backend": runtime_config.active_backend(),
     })
 
 
 def _client_of(request: Request) -> str:
-    """调用方地址，写进日志方便追"谁改的"。"""
+    """调用方地址，写进日志和变更表方便追"谁改的"。
+
+    经 sidecar / nginx 反代时 `request.client.host` 是代理地址，优先取
+    反代透传的真实客户端 IP。
+    """
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    real_ip = (request.headers.get("x-real-ip") or "").strip()
+    if real_ip:
+        return real_ip
     return request.client.host if request.client else "unknown"
 
 
@@ -70,7 +85,7 @@ def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
         logger.warning("[config-api] %s 提交了空配置", _client_of(request))
         raise HTTPException(status_code=400, detail="请求体里没有配置项")
     try:
-        saved = runtime_config.set_many({str(k): v for k, v in items.items()})
+        saved = runtime_config.set_many({str(k): v for k, v in items.items()}, client=_client_of(request))
     except runtime_config.ConfigError as exc:
         # 带上具体是哪一项不合法，页面可以直接定位到那个输入框
         raise HTTPException(
@@ -78,7 +93,7 @@ def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
             detail={"key": exc.name, "message": exc.message},
         ) from None
 
-    # 值已经生效了；持有旧快照的单例（LLM / 灰度）按需重建
+    # 值已经生效了；持有旧快照的单例（LLM）按需重建
     targets = runtime_config.reload_targets(saved)
     reloaded = runtime_config.run_reload_hooks(targets)
 
@@ -99,11 +114,18 @@ def update_config(payload: dict[str, Any], request: Request) -> dict[str, Any]:
     })
 
 
+@router.get("/config/logs", dependencies=[Depends(require_config_access)])
+def read_config_logs(limit: int = 100, key: str | None = None) -> dict[str, Any]:
+    """最近的配置变更记录（新的在前），可按配置项过滤。"""
+    items = runtime_config.recent_changes(limit=limit, name=key)
+    return _ok({"items": items, "count": len(items)})
+
+
 @router.delete("/config/{key}", dependencies=[Depends(require_config_write)])
 def reset_config(key: str, request: Request) -> dict[str, Any]:
     """清除某一项的覆盖值，回落到 .env / 代码默认。"""
     try:
-        runtime_config.clear(key)
+        runtime_config.clear(key, client=_client_of(request))
     except runtime_config.ConfigError as exc:
         raise HTTPException(
             status_code=404,

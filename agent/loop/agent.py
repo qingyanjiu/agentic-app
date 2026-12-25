@@ -28,6 +28,7 @@ from typing import Awaitable, Callable
 from openai import AsyncOpenAI
 
 from memory.intent_usage_store import record_intent_call
+from models.llm import resolve_max_tokens
 
 from .composer import fit_history, prompt_budget
 from .env import env_positive_float
@@ -82,7 +83,7 @@ class LoopAgent:
         temperature: float = 0.0,
         tool_timeout: float | None = None,
         max_tool_errors: int = 2,
-        context_budget: int = 60_000,
+        context_budget: int | None = None,
         stream: bool = True,
         before_tool: BeforeTool | None = None,
         after_tool: AfterTool | None = None,
@@ -96,18 +97,28 @@ class LoopAgent:
         )
         self.max_steps = max_steps
         self.temperature = temperature
-        self.tool_timeout = (
-            env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
-            if tool_timeout is None
-            else tool_timeout
-        )
-        self.context_budget = context_budget
+        # 单次回复最大输出 token：读 LLM_MAX_TOKENS（运行时配置「最大输出」），默认 8192
+        self.max_tokens = resolve_max_tokens()
+        self._tool_timeout = tool_timeout
+        self._context_budget = context_budget
         # 同一轮里连续失败多少次就停止重试（见主循环里的兜底）
         self.max_tool_errors = max(1, max_tool_errors)
         self.stream = stream
         self.before_tool = before_tool
         self.after_tool = after_tool
         self.on_event = on_event
+
+    @property
+    def context_budget(self) -> int:
+        """当前上下文预算（字符）：显式传入优先，否则读 LOOP_PROMPT_BUDGET（每次现读）。"""
+        return self._context_budget if self._context_budget is not None else prompt_budget()
+
+    @property
+    def tool_timeout(self) -> float:
+        """当前单次工具执行超时（秒）：显式传入优先，否则每次读 LOOP_TOOL_TIMEOUT。"""
+        if self._tool_timeout is not None:
+            return self._tool_timeout
+        return env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
 
     # ------------------------------------------------------------------ #
     # 事件与状态
@@ -168,6 +179,7 @@ class LoopAgent:
                 tools=tools,
                 tool_choice="auto",
                 temperature=self.temperature,
+                max_tokens=self.max_tokens,
             )
             choice = response.choices[0]
             message = choice.message
@@ -184,6 +196,7 @@ class LoopAgent:
             tools=tools,
             tool_choice="auto",
             temperature=self.temperature,
+            max_tokens=self.max_tokens,
             stream=True,
         )
         parts: list[str] = []
@@ -603,6 +616,7 @@ class LoopAgent:
                 messages=list(messages)
                 + [{"role": "user", "content": "请基于已获得的数据，用一句话向用户说明当前结论。"}],
                 temperature=self.temperature,
+                max_tokens=self.max_tokens,
             )
             return (response.choices[0].message.content or "").strip()
         except Exception as exc:

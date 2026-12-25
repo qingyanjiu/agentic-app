@@ -21,7 +21,7 @@ import threading
 from sqlalchemy import delete, select
 
 from db import database
-from db.models import RuntimeConfig
+from db.models import RuntimeConfig, RuntimeConfigLog
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
@@ -79,3 +79,43 @@ def remove(name: str) -> None:
     ensure_table()
     with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
         session.execute(delete(RuntimeConfig).where(RuntimeConfig.name == str(name)))
+
+
+def append_log(name: str, old_value: str, new_value: str, action: str, client: str = "") -> None:
+    """写一行配置变更审计。值由调用方先打好码（密钥不能明文落这张表）。"""
+    ensure_table()
+    with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+        session.add(
+            RuntimeConfigLog(
+                name=str(name),
+                old_value=str(old_value),
+                new_value=str(new_value),
+                action=str(action),
+                client=str(client)[:128],
+                changed_at=database.now_str(),
+            )
+        )
+
+
+def load_logs(limit: int = 100, name: str | None = None) -> list[dict[str, str | int]]:
+    """最近的配置变更记录，按时间倒序（新的在前）。"""
+    ensure_table()
+    capped = max(1, min(int(limit), 500))
+    stmt = select(RuntimeConfigLog)
+    if name:
+        stmt = stmt.where(RuntimeConfigLog.name == str(name))
+    stmt = stmt.order_by(RuntimeConfigLog.id.desc()).limit(capped)
+    with database.session_scope(database.KIND_MAIN, MEMORY_STORE_PATH_SQLITE) as session:
+        rows = session.execute(stmt).scalars().all()
+    return [
+        {
+            "id": int(row.id),
+            "name": row.name,
+            "old_value": row.old_value,
+            "new_value": row.new_value,
+            "action": row.action,
+            "client": row.client,
+            "changed_at": row.changed_at,
+        }
+        for row in rows
+    ]

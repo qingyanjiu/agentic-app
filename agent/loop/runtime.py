@@ -94,21 +94,27 @@ class McpToolbox:
         connect_timeout: float | None = None,
     ) -> None:
         self.yaml_path = yaml_path
-        self.timeout = (
-            env_positive_float("MCP_CALL_TIMEOUT", DEFAULT_CALL_TIMEOUT)
-            if timeout is None
-            else timeout
-        )
-        self.connect_timeout = (
-            env_positive_float("MCP_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
-            if connect_timeout is None
-            else connect_timeout
-        )
+        self._timeout = timeout
+        self._connect_timeout = connect_timeout
         self._sessions: dict[str, ClientSession] = {}
         self._stacks: dict[str, AsyncExitStack] = {}
         # (server, tool) → Java 侧 inputSchema 的入参名；探测失败不写缓存
         self._param_names: dict[tuple[str, str], set[str]] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+
+    @property
+    def timeout(self) -> float:
+        """当前 MCP 调用超时（秒）：显式传入优先，否则每次读 MCP_CALL_TIMEOUT。"""
+        if self._timeout is not None:
+            return self._timeout
+        return env_positive_float("MCP_CALL_TIMEOUT", DEFAULT_CALL_TIMEOUT)
+
+    @property
+    def connect_timeout(self) -> float:
+        """当前 MCP 连接超时（秒）：显式传入优先，否则每次读 MCP_CONNECT_TIMEOUT。"""
+        if self._connect_timeout is not None:
+            return self._connect_timeout
+        return env_positive_float("MCP_CONNECT_TIMEOUT", DEFAULT_CONNECT_TIMEOUT)
 
     # ------------------------------------------------------------------ #
     # 连接管理

@@ -377,15 +377,17 @@ async def _sample_once() -> None:
     )
 
 
-async def _sample_loop(interval: float) -> None:
+async def _sample_loop() -> None:
+    """后台采样：开关与间隔每轮现读（TOPOLOGY_PROBE_ENABLED / TOPOLOGY_PROBE_INTERVAL），改完无需重启。"""
     while True:
-        try:
-            await _sample_once()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # 埋点失败绝不能影响服务
-            logger.debug("[topo] 本轮探测失败（已忽略）: %s", exc)
-        await asyncio.sleep(interval)
+        if probe_enabled():
+            try:
+                await _sample_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # 埋点失败绝不能影响服务
+                logger.debug("[topo] 本轮探测失败（已忽略）: %s", exc)
+        await asyncio.sleep(probe_interval())
 
 
 _sampler_task: asyncio.Task | None = None
@@ -394,9 +396,6 @@ _sampler_task: asyncio.Task | None = None
 def start_sampler() -> asyncio.Task | None:
     """启动后台探测任务；进程内只允许一个。"""
     global _sampler_task
-    if not probe_enabled():
-        logger.info("[topo] TOPOLOGY_PROBE_ENABLED=0，跳过逐跳探活")
-        return None
     if _sampler_task is not None and not _sampler_task.done():
         return _sampler_task
     try:
@@ -404,8 +403,11 @@ def start_sampler() -> asyncio.Task | None:
     except RuntimeError:
         logger.warning("[topo] 没有运行中的事件循环，跳过逐跳探活")
         return None
-    _sampler_task = loop.create_task(_sample_loop(probe_interval()))
-    logger.info("[topo] 逐跳探活已启动，间隔 %.0f 秒", probe_interval())
+    _sampler_task = loop.create_task(_sample_loop())
+    if probe_enabled():
+        logger.info("[topo] 逐跳探活已启动，间隔 %.0f 秒", probe_interval())
+    else:
+        logger.info("[topo] TOPOLOGY_PROBE_ENABLED=0，采样任务空转（运行时可再开启）")
     return _sampler_task
 
 

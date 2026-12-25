@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """会话历史只读接口测试（memory/chat_store.load_messages + chat_api 路由）。
 
-这个接口默认不挂载（`CHAT_READ_API` 关着），所以这里直接拿 `build_chat_router()`
+接口由 `app.py` 默认挂载（`CHAT_READ_API=0` 可关），这里直接拿 `build_chat_router()`
 挂到一个干净的 FastAPI app 上测 —— 不 import app.py（它会拉起模型/意图分类）。
 
 覆盖：
@@ -10,12 +10,12 @@
   3. before_id 往前翻页
   4. 不存在的会话 → 200 + 空列表（不是 404）
   5. 会话隔离（不同 user/session 互不串）
-  6. 默认不挂载的开关语义（CHAT_READ_API 空/0 视为关）
+  6. 开关语义（默认开：空视为开，只有 0/false/off/no 视为关）
 """
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from chat_api import build_chat_router
+from chat_api import build_chat_router, chat_read_api_enabled
 from memory import chat_store
 
 
@@ -110,20 +110,17 @@ def test_limit_is_clamped(tmp_path, monkeypatch):
 # 开关语义：默认不暴露
 # ------------------------------------------------------------ #
 def test_read_api_flag_semantics(monkeypatch):
-    """app.py 里的判断：空串 / 0 / false / off / no 都算关，只有显式打开才挂。"""
-    def enabled() -> bool:
-        import os
+    """默认挂载：空串 / 未设置 / 1 都算开，只有显式 0 / false / off / no 才关。"""
+    from chat_api import chat_read_api_enabled
 
-        return (os.getenv("CHAT_READ_API") or "").strip().lower() not in (
-            "", "0", "false", "off", "no"
-        )
-
-    for value in ("", "0", "false", "OFF", "no", "  "):
+    for value in ("", "  ", "1", "true", "yes", "on"):
         monkeypatch.setenv("CHAT_READ_API", value)
-        assert enabled() is False, value
-    for value in ("1", "true", "yes", "on"):
+        assert chat_read_api_enabled() is True, repr(value)
+    for value in ("0", "false", "OFF", "no"):
         monkeypatch.setenv("CHAT_READ_API", value)
-        assert enabled() is True, value
+        assert chat_read_api_enabled() is False, repr(value)
+    monkeypatch.delenv("CHAT_READ_API", raising=False)
+    assert chat_read_api_enabled() is True
 
 
 # ------------------------------------------------------------ #

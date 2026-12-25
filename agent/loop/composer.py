@@ -12,6 +12,8 @@ import logging
 import os
 from typing import Any, Awaitable, Callable
 
+from models.llm import resolve_max_tokens
+
 logger = logging.getLogger(__name__)
 
 COMPOSE_SYSTEM = """你是智慧园区的数据查询助手。用户的问题已经由工具查过，下面会给出查询结果。
@@ -198,6 +200,8 @@ class Composer:
         self.client = client
         self.model = model
         self.temperature = temperature
+        # 单次回复最大输出 token：读 LLM_MAX_TOKENS（运行时配置「最大输出」），默认 8192
+        self.max_tokens = resolve_max_tokens()
         # None = 每次调用现读环境变量（LOOP_PROMPT_BUDGET），便于运行时调整
         self.prompt_budget = prompt_budget
 
@@ -246,6 +250,7 @@ class Composer:
                 model=self.model,
                 messages=messages,
                 temperature=self.temperature,
+                max_tokens=self.max_tokens,
             )
             return (response.choices[0].message.content or "").strip()
         except Exception as exc:
@@ -264,6 +269,7 @@ class Composer:
                 model=self.model,
                 messages=messages,
                 temperature=self.temperature,
+                max_tokens=self.max_tokens,
                 stream=True,
             )
             async for chunk in stream:

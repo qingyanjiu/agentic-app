@@ -1,4 +1,4 @@
-"""会话历史的**只读** HTTP 接口（默认不挂载）。
+"""会话历史的**只读** HTTP 接口（默认挂载，可用 CHAT_READ_API=0 关闭）。
 
 ## 鉴权
 
@@ -15,7 +15,7 @@
 `/chat/sessions/**` 转发（`ChatHistoryProxyController`），sidecar 注入服务令牌、
 透传页面口令。
 
-路由仍然默认不挂载（`CHAT_READ_API=1` 才注册），免得没配口令就把它带出去。
+路由默认挂载；真正的访问边界是 sidecar/nginx 是否代理 `/chat/sessions/**` 以及下面两层鉴权。显式 `CHAT_READ_API=0` 可以不注册。
 
 ## 接口
 
@@ -50,12 +50,24 @@ from __future__ import annotations
 
 import logging
 
+import os
+
 from fastapi import APIRouter, Depends, Query
 
 from admin_api.auth import require_screen_access
 from memory.chat_store import get_store
 
 logger = logging.getLogger(__name__)
+
+
+def chat_read_api_enabled() -> bool:
+    """是否挂载会话历史只读接口：默认开启；只有显式 `CHAT_READ_API=0/false/off/no` 才关闭。
+
+    访问边界不靠这个开关：8001 不发布到宿主机，对外要经 nginx -> sidecar 的
+    `/chat/sessions/**` 代理，并且接口本身走 admin 两层鉴权（服务令牌 + 页面口令）。
+    """
+    raw = (os.getenv("CHAT_READ_API") or "").strip().lower()
+    return raw not in ("0", "false", "off", "no")
 
 
 def build_chat_router() -> APIRouter:

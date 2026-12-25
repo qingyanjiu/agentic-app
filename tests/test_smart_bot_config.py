@@ -17,6 +17,11 @@ def _isolate(monkeypatch, tmp_path):
     monkeypatch.setenv("LLM_MODEL", "test-model")
     monkeypatch.setenv("LLM_API_KEY", "test-key")
     monkeypatch.setenv("LLM_MAX_TOKENS", "4096")
+    monkeypatch.setenv("LLM_CONTEXT_WINDOW", "64000")
+    monkeypatch.setenv("SMART_BOT_SESSION_TTL_SECONDS", "900")
+    monkeypatch.setenv("SMART_BOT_MCP_STARTUP_WAIT_MS", "5000")
+    monkeypatch.setenv("SMART_BOT_COMPACTION_RESERVE_TOKENS", "8192")
+    monkeypatch.setenv("SMART_BOT_COMPACTION_KEEP_RECENT_TOKENS", "12000")
     monkeypatch.setenv("MCP_BASE_URL", "http://127.0.0.1:2223/mcp")
     monkeypatch.setenv("MCP_API_KEY", "test-mcp-key")
     monkeypatch.setenv("MCP_CALL_TIMEOUT", "15")
@@ -39,6 +44,12 @@ def test_build_agent_config_uses_same_llm_mcp_and_prompt_sources(monkeypatch, tm
         "model": "test-model",
         "api_key": "test-key",
         "max_tokens": 4096,
+        "context_window": 64000,
+    }
+    assert config["runtime"] == {
+        "session_ttl_seconds": 900,
+        "mcp_startup_wait_ms": 5000,
+        "compaction": {"reserve_tokens": 8192, "keep_recent_tokens": 12000},
     }
     assert config["system_prompt"] == "你是测试助手。"
     assert config["mcp_servers"] == {

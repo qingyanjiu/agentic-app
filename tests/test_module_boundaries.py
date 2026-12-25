@@ -93,7 +93,7 @@ def _iter_py(rel_dir: str):
 def imported_modules(path: Path) -> dict[str, int]:
     """返回 {被 import 的模块名: 首次出现的行号}。
 
-    函数体内的延迟 import 也算（`app.py` 里 `from agent.loop.rollout import ...`
+    函数体内的延迟 import 也算（`app.py` 里 `from agent.loop.ws_flow import ...`
     就写在 handler 内部），否则最容易被绕过。
     """
     tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))

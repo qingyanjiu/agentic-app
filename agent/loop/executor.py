@@ -38,13 +38,16 @@ class Executor:
         after_tool: AfterTool | None = None,
     ) -> None:
         self.registry = registry
-        self.timeout = (
-            env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
-            if timeout is None
-            else timeout
-        )
+        self._timeout = timeout
         self.before_tool = before_tool
         self.after_tool = after_tool
+
+    @property
+    def timeout(self) -> float:
+        """当前单次工具执行超时（秒）：显式传入优先，否则每次读 LOOP_TOOL_TIMEOUT。"""
+        if self._timeout is not None:
+            return self._timeout
+        return env_positive_float("LOOP_TOOL_TIMEOUT", DEFAULT_TOOL_TIMEOUT)
 
     async def execute(self, tool: str, args: dict | None = None) -> ToolOutcome:
         spec = self.registry.get(tool)

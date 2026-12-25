@@ -2,7 +2,7 @@
 -- 表结构以 db/models.py 为唯一来源；本文件按 MySQL 方言整理，与运行时 create_all() 一致，
 -- 供查看或手工初始化使用。
 --
--- MySQL 下 8 张表都在同一个库（表名不冲突）；连接串建议带 ?charset=utf8mb4。
+-- MySQL 下 9 张表都在同一个库（表名不冲突）；连接串建议带 ?charset=utf8mb4。
 -- `role` 是 MySQL 保留字，因此加了反引号；created_at/updated_at 在模型中是 Float(precision=53)，
 -- SQLAlchemy 编译为 FLOAT(53)（MySQL 内部等价 DOUBLE），这里直接写成 DOUBLE 便于阅读。
 -- 模型里的 default= 是 Python 侧默认值，create_all 不会生成数据库 DEFAULT
@@ -104,6 +104,19 @@ CREATE TABLE t_runtime_config (
     updated_at VARCHAR(19) NOT NULL,
     PRIMARY KEY (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE t_runtime_config_log (
+    id INTEGER NOT NULL AUTO_INCREMENT,
+    name VARCHAR(64) NOT NULL,
+    old_value TEXT NOT NULL,
+    new_value TEXT NOT NULL,
+    action VARCHAR(16) NOT NULL,
+    client VARCHAR(128) NOT NULL,
+    changed_at VARCHAR(19) NOT NULL,
+    PRIMARY KEY (id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+CREATE INDEX ix_t_runtime_config_log_name ON t_runtime_config_log (name);
+CREATE INDEX ix_t_runtime_config_log_changed_at ON t_runtime_config_log (changed_at);
 
 CREATE TABLE t_smart_bot_skill (
     name VARCHAR(64) NOT NULL,

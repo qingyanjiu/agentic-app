@@ -66,10 +66,19 @@ def build_agent_config() -> dict[str, Any]:
             "model": str(model["model_name"]).strip(),
             "api_key": str(model["api_key"]),
             "max_tokens": max(1, runtime_config.get_int("LLM_MAX_TOKENS", 8192)),
+            "context_window": max(1024, runtime_config.get_int("LLM_CONTEXT_WINDOW", 128000)),
         },
         "mcp_servers": servers,
         "system_prompt": prompt,
         "skills": _build_skills(),
+        "runtime": {
+            "session_ttl_seconds": max(60, runtime_config.get_int("SMART_BOT_SESSION_TTL_SECONDS", 1800)),
+            "mcp_startup_wait_ms": max(1000, runtime_config.get_int("SMART_BOT_MCP_STARTUP_WAIT_MS", 10000)),
+            "compaction": {
+                "reserve_tokens": max(1024, runtime_config.get_int("SMART_BOT_COMPACTION_RESERVE_TOKENS", 16384)),
+                "keep_recent_tokens": max(1024, runtime_config.get_int("SMART_BOT_COMPACTION_KEEP_RECENT_TOKENS", 20000)),
+            },
+        },
     }
 
 

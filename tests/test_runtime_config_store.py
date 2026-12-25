@@ -53,7 +53,7 @@ def _tables(path) -> set[str]:
 # ============================================================
 
 def test_ensure_table_creates_all_main_tables(db_path):
-    """main 库一次建齐 6 张表：配置 + 四张埋点 + smart-bot skill。
+    """main 库一次建齐 7 张表：配置 + 配置变更记录 + 四张埋点 + smart-bot skill。
 
     改造前每个 store 各自 `executescript` 建自己的表，同一库里有 5 份 DDL；
     现在统一走 `db/database.py` 的 `init_schema`，两方言共用一份模型，
@@ -62,6 +62,7 @@ def test_ensure_table_creates_all_main_tables(db_path):
     store.ensure_table()
     assert _tables(db_path) == {
         "t_runtime_config",
+        "t_runtime_config_log",
         "t_chat_event",
         "t_token_usage",
         "t_intent_call",
@@ -168,3 +169,27 @@ def test_reset_for_tests_allows_path_switch(tmp_path, monkeypatch):
     assert store.load_all() == {}
 
     store.reset_for_tests()
+
+
+# ============================================================
+# 配置变更记录（t_runtime_config_log）
+# ============================================================
+
+def test_append_log_and_load_logs_newest_first(db_path):
+    store.append_log("KB_TOP_K", "10", "8", "set", "10.0.0.9")
+    store.append_log("LLM_API_KEY", "未配置", "已配置", "set", "10.0.0.9")
+    logs = store.load_logs(limit=10)
+    assert [row["name"] for row in logs] == ["LLM_API_KEY", "KB_TOP_K"]
+    assert logs[1]["old_value"] == "10" and logs[1]["new_value"] == "8"
+    assert logs[1]["action"] == "set" and logs[1]["client"] == "10.0.0.9"
+    assert logs[0]["changed_at"]
+
+
+def test_load_logs_filters_by_name_and_caps_limit(db_path):
+    for index in range(5):
+        store.append_log("SESSION_TTL_SECONDS", str(index), str(index + 1), "set", "")
+        store.append_log("KB_TOP_K", "10", "8", "set", "")
+    only_ttl = store.load_logs(limit=2, name="SESSION_TTL_SECONDS")
+    assert len(only_ttl) == 2
+    assert all(row["name"] == "SESSION_TTL_SECONDS" for row in only_ttl)
+    assert only_ttl[0]["new_value"] == "5"

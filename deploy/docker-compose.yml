@@ -116,12 +116,6 @@ services:
       # 意图模型：已从旧容器拷到项目的 agent/intent/models/BAAI_bge-small-zh-v1.5，
       # 随代码目录一起挂载，不用额外卷；想改回让 HF 自己下载就把它置空
       INTENT_MODEL_PATH: ${INTENT_MODEL_PATH:-/root/agentic-app/agent/intent/models/BAAI_bge-small-zh-v1.5}
-      # 启动级路由：loop=全量新链路（等价 percent=100）/ legacy=全走旧逻辑 / auto=按灰度变量
-      # 改完 docker compose up -d（或 restart）生效；日志首行会打印实际生效模式
-      AGENT_MODE: ${AGENT_MODE:-auto}
-      # 灰度变量：只在 AGENT_MODE=auto 时生效。不在这里声明，.env 里写了也进不到容器
-      LOOP_ROLLOUT_PERCENT: ${LOOP_ROLLOUT_PERCENT:-}
-      LOOP_ROLLOUT_USERS: ${LOOP_ROLLOUT_USERS:-}
       # ---- Agent 后端：python 现有 loop / smart-bot agent 服务 ----
       AGENT_BACKEND: ${AGENT_BACKEND:-smart-bot}
       # smart-bot WebSocket 地址（容器网络服务名；本机联调才写 127.0.0.1）

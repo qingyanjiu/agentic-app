@@ -3,7 +3,7 @@
 
    后端只剩 WS /chat/{user_id}/{session_id}：
    - 发送：{"query": "...", "mode": "loop"}
-       mode 显式传 loop：本分支 loop 是唯一链路，传了就不依赖服务端 AGENT_MODE 的环境配置；
+       mode 显式传 loop：loop 是唯一链路，传了只是显式声明；
        场景指令不单独设模式，后端按意图自动分流（{"mode":"scene"} 只留给脚本强制走场景）。
    - 接收：
      {"event":"custom","data":{"type":"answer","content":"..."}}   回答，追加语义（流式分块）
@@ -369,7 +369,7 @@ function sendMessage(text) {
     sceneChipsEl.classList.add('hidden');
     scrollToBottom(true);
 
-    // loop 是唯一链路：显式带 mode=loop，不依赖服务端 AGENT_MODE 怎么配
+    // loop 是唯一链路：显式带 mode=loop
     const payload = { query: text, mode: 'loop' };
     if (ws && ws.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify(payload));
