@@ -480,7 +480,7 @@ def _describe_tool(tool_name: str) -> tuple[str, str]:
     return domain[:32], tool[:32]
 
 
-# 超时文案识别：pi MCP 客户端超时是 "MCP request timed out after 1000ms"，
+# 超时文案识别：smart-bot MCP 客户端超时是 "MCP request timed out after 1000ms"，
 # 业务工具或中文兜底里也会出现"超时"
 _TIMEOUT_HINTS = ("timed out", "timeout", "超时")
 

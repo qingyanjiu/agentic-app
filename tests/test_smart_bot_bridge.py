@@ -6,7 +6,7 @@
   2. 只有 message 没有 delta 时只发一次 answer，不重复；
   3. delta 之后的 message 被忽略（不重复显示）；
   4. error / error 事件：发 error + done，不写历史；
-  5. stop：向 pi 服务发 {"type":"stop"}，转发 aborted 收尾文案并落历史；
+  5. stop：向 smart-bot 服务发 {"type":"stop"}，转发 aborted 收尾文案并落历史；
   6. agent 服务连不上：发 error + done，本轮视为已处理；
   7. 传给 agent 服务的 turn 帧带 user_id/session_id/query/mode/history；
   8. tool_start/tool_end 与 done.usage 分别写 t_intent_call / t_token_usage（真实临时库验证）。

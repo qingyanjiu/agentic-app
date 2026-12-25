@@ -38,5 +38,5 @@
 
 ## 代码级说明
 
-- [smart-bot-agent README](../../pi/apps/smart-bot-agent/README.md)（位于 pi 仓库 `apps/smart-bot-agent`）：agent 服务进程参数与运行方式。
+- smart-bot 服务说明：smart-bot 源码仓库 `apps/smart-bot-agent/README.md`：agent 服务进程参数与运行方式。
 - [config/README.md](../config/README.md)：MCP 与提示词配置优先级、模板和格式。

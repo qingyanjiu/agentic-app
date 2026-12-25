@@ -1,4 +1,4 @@
-# 完整栈：agentic-app（Python agent）+ smart-bot（pi 智能体）+ mcp-sidecar（Java MCP 边车）
+# 完整栈：agentic-app（Python agent）+ smart-bot（智能体服务）+ mcp-sidecar（Java MCP 边车）
 #
 # 用法（在 agentic-app 仓库的 deploy 目录执行）：
 #   cd /Users/louisliu/dev/AI_projects/agentic-app/deploy
@@ -16,8 +16,8 @@
 #   cd /Users/louisliu/dev/AI_projects/agentic-app
 #   docker build -f deploy/Dockerfile -t qingyanjiu/aiagent-agent-app:latest .
 #
-#   # smart-bot（上下文必须是 pi 仓库根目录）
-#   cd /Users/louisliu/dev/AI_projects/pi
+#   # smart-bot（上下文必须是 smart-bot 源码仓库根目录）
+#   cd /你的路径/smart-bot源码仓库
 #   docker build -f apps/smart-bot-agent/Dockerfile -t qingyanjiu/aiagent-smartbot:latest .
 #
 #   # mcp-sidecar（先 mvn package 生成 target/*.jar）
@@ -205,7 +205,7 @@ services:
       retries: 3
       start_period: 180s
 
-  # ---------- SMART_BOT 侧：pi agent 服务，不对外开端口 ----------
+  # ---------- SMART_BOT 侧：智能体服务，不对外开端口 ----------
   smart-bot:
     <<: *common
     # smartbot-net 与 agentic-app 互通；mcp-bot-net 用于直连 mcp-sidecar 的 /mcp/**

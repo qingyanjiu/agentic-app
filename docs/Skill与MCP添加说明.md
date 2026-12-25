@@ -4,7 +4,7 @@
 
 本文单独说明两类扩展怎么做：
 
-- **Skill（技能）**：放在 smart-bot-agent 所在机器/容器对应目录里的 `SKILL.md`，由 pi 会话发现，属于**提示词/业务文档型扩展**。
+- **Skill（技能）**：放在 smart-bot-agent 所在机器/容器对应目录里的 `SKILL.md`，由 smart-bot 会话发现，属于**提示词/业务文档型扩展**。
 - **MCP（插件类工具）**：在 agentic-app 里统一配置 server，再由 agentic-app 下发给 smart-bot-agent，属于**工具接入型扩展**。
 
 两者不是一套配置：skill 不走 agentic-app 配置接口，MCP 不维护在 smart-bot 的 `mcp.json` 里（集成模式下该文件会被拉取配置重写）。
@@ -14,7 +14,7 @@
 - MCP 配置文件字段与优先级：[`../config/README.md`](../config/README.md)
 - 三端整体部署：[`../deploy/部署与配置说明.md`](../deploy/部署与配置说明.md)
 - 令牌与密钥一致性：[`../deploy/安全配置说明.md`](../deploy/安全配置说明.md)
-- smart-bot 服务说明：pi 仓库 `apps/smart-bot-agent/README.md`
+- smart-bot 服务说明：smart-bot 源码仓库 `apps/smart-bot-agent/README.md`
 
 ---
 
@@ -22,7 +22,7 @@
 
 ### 1.1 先回答：是不是把文件放到 smart-bot 机器对应目录就行？
 
-**是的。** 当前 smart-bot-agent 支持 pi 的 skill 发现机制，但没有独立的 skill 管理 API，也没有通过 agentic-app 下发 skill。新增/修改 skill 就是在 smart-bot-agent 所在主机/容器对应的挂载目录里放目录和 `SKILL.md`。
+**是的。** 当前 smart-bot-agent 支持 smart-bot 的 skill 发现机制，但没有独立的 skill 管理 API，也没有通过 agentic-app 下发 skill。新增/修改 skill 就是在 smart-bot-agent 所在主机/容器对应的挂载目录里放目录和 `SKILL.md`。
 
 每个 skill 一个目录，目录里必须有 `SKILL.md`：
 
@@ -40,7 +40,7 @@
 
 smart-bot 启动时会从以下两个位置发现 skill：
 
-| 级别 | 本地直跑默认路径（pi 仓库内） | Compose 宿主机路径 | 容器内路径 | 挂载权限 |
+| 级别 | 本地直跑默认路径（smart-bot 源码仓库内） | Compose 宿主机路径 | 容器内路径 | 挂载权限 |
 |---|---|---|---|---|
 | agent 级 | `apps/smart-bot-agent/data/agent/skills/<name>/SKILL.md` | `${SMART_BOT_DATA_DIR}/agent/skills/<name>/SKILL.md` | `/data/smart-bot/agent/skills/<name>/SKILL.md` | 可写挂载（运行配置也在这里，**默认目录**） |
 | 项目级 | `apps/smart-bot-agent/data/default/.smart-bot/skills/<name>/SKILL.md` | `${SMART_BOT_DATA_DIR}/default/.smart-bot/skills/<name>/SKILL.md` | `/data/smart-bot/default/.smart-bot/skills/<name>/SKILL.md` | 只读挂载，适合共享业务文档型 skill |
@@ -106,7 +106,7 @@ frontmatter 要点：
 
 - `description`：**必填**，最多 1024 个字符。写清楚“这个 skill 做什么、什么时候应该使用”，模型靠它决定是否读取该 skill；没有 description 的 skill 不会被加载。
 - `name`：建议填写，并和目录名一致；只允许小写字母、数字和连字符，长度不超过 64，不能以连字符开头/结尾，不能出现连续 `--`。
-- 可选字段：`license`、`compatibility`、`metadata`、`disable-model-invocation`（隐藏自动选择）等；`allowed-tools` 只是规范字段，pi 目前会解析但不会据此授予工具权限。
+- 可选字段：`license`、`compatibility`、`metadata`、`disable-model-invocation`（隐藏自动选择）等；`allowed-tools` 只是规范字段，smart-bot 目前会解析但不会据此授予工具权限。
 - frontmatter 写错、缺少 description、文件不可读时，该 skill 不会正常加载；可查看 smart-bot 启动日志中的资源告警。
 - `SKILL.md` 正文中可以引用 skill 目录内的 `references/`、`assets/` 等相对路径；模型会用 `read` 工具读取 `SKILL.md` 和引用的文件。
 
@@ -126,7 +126,7 @@ read, ls, grep, find, mcp__*
 
 ### 1.6 生效时机与验证
 
-- skill 在**新建 pi 会话时**被发现并注入可用 skill 列表；已有内存会话不会热重载。
+- skill 在**新建 smart-bot 会话时**被发现并注入可用 skill 列表；已有内存会话不会热重载。
 - 添加或修改 `SKILL.md` 后，任选一种方式生效：
   1. 前端新建会话（产生新的 `session_id`）；
   2. 重启 smart-bot-agent；
@@ -147,7 +147,7 @@ read, ls, grep, find, mcp__*
 agentic-app 读取 config/mcp_servers.yaml（或 MCP_SERVERS_JSON）
   → GET /internal/smart-bot/config 下发 mcp_servers
   → smart-bot-agent 写入 <agentDir>/mcp.json（exposure=direct，密钥用环境变量引用）
-  → 新建 pi 会话时连接 MCP server
+  → 新建 smart-bot 会话时连接 MCP server
 ```
 
 因此：
@@ -257,7 +257,7 @@ mcp_servers:
 只有在没有配置 `SMART_BOT_AGENT_CONFIG_URL`、需要 standalone 调试时，才使用 smart-bot 侧的：
 
 - `SMART_BOT_AGENT_MCP_FILE`：指向一个 `mcpServers` JSON 文件（如 `mcp.local.json`），启动时复制为 `<agentDir>/mcp.json`；
-- 该 JSON 支持 `url` / `headers` 或 `command` / `args` / `env`、`exposure`、`timeout`、`enabled`、`toolExposure` 等 pi 格式字段；
+- 该 JSON 支持 `url` / `headers` 或 `command` / `args` / `env`、`exposure`、`timeout`、`enabled`、`toolExposure` 等 smart-bot 格式字段；
 - `mcp.local.json` 已在 `.gitignore` 中，不要提交密钥。
 
 **接入 agentic-app 后，以上 standalone 配置会被拉取到的上游配置覆盖**，正常部署不要走这条路径。

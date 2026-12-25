@@ -50,7 +50,7 @@ MCP_BASE_URL=http://<sidecar-host>:2223/mcp    # Java MCP sidecar
 - `deploy/env.docker.example`：三端完整部署 `.env` 模板（复制为 `deploy/.env`）
 - `deploy/Dockerfile`：agentic-app 镜像构建；`deploy/docker-start.sh`：容器启动脚本
 - 三端配置项、部署步骤与排障见 [`deploy/部署与配置说明.md`](deploy/部署与配置说明.md)
-- 三端镜像构建文件：`deploy/Dockerfile`、`mcp-sidecar/Dockerfile`、pi 仓库 `apps/smart-bot-agent/Dockerfile`
+- 三端镜像构建文件：`deploy/Dockerfile`、`mcp-sidecar/Dockerfile`、smart-bot 源码仓库 `apps/smart-bot-agent/Dockerfile`
 
 旧的 `docker-compose.dev.yml` 和 `mcp-sidecar/docker-compose.yml` 已删除；新部署以 `deploy/` 为准。
 
@@ -70,7 +70,7 @@ SMART_BOT_AGENT_URL=ws://127.0.0.1:8100/agent  # SMART_BOT agent 服务地址（
 组装，经 `GET /internal/smart-bot/config` 提供给 agent 服务定期拉取（默认 30 秒一次，见 `docs/架构文档.md` 5.5）；
 `SMART_BOT_MCP_SERVERS=local,devicequery` 可选限定暴露给 smart-bot 的 server（留空 = 全部非
 `direct_client` server，scene/knowledge 自动跳过）。可选配置 `SMART_BOT_CONFIG_TOKEN` 作为拉取共享令牌
-（不配时接口只允许本机回环访问）。pi 仓库 `apps/smart-bot-agent` 的 `.env` 只保留进程级参数
+（不配时接口只允许本机回环访问）。smart-bot 源码仓库 `apps/smart-bot-agent` 的 `.env` 只保留进程级参数
 （监听、目录、TTL、`SMART_BOT_AGENT_CONFIG_URL`、拉取间隔/令牌等），模型/MCP/提示词不用再配。
 这些配置也可以在数据库运行时配置里改（后台配置页 `agent_back` 或 `/admin/api/config`；`MCP_SERVERS_JSON`
 与 `SMART_BOT_SYSTEM_PROMPT` 已在页面展示，JSON 保存前会校验结构），见架构文档 5.5.7。
