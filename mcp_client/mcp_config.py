@@ -61,6 +61,17 @@ def apply_base_url(servers: dict, base: str | None) -> dict:
     return servers
 
 
+def is_sidecar_url(url: str, yaml_path: str | None = None) -> bool:
+    """判断 URL 是否指向 sidecar（相对路径，或与 `MCP_BASE_URL`/yaml base 同源）。
+
+    与 `apply_api_key` 用同一套判定：内部密钥和 `X-User-Token` 都只能发给 sidecar，
+    不能发给外部 HTTP MCP。
+    """
+    conf = _load_config(yaml_path if yaml_path is not None else servers_file_path())
+    base = resolve_base_url(conf.get("mcp_base_url"))
+    return _points_to_sidecar(url, _origin(base))
+
+
 def apply_api_key(servers: dict, base: str | None = None) -> dict:
     """给指向 sidecar 的 server 注入内部 API Key 请求头（SEC-08）。
 

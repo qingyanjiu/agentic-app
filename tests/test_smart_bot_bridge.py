@@ -613,3 +613,30 @@ def test_persist_turn_skips_failure_and_timeout_replies(monkeypatch):
 
     asyncio.run(smart_bot_bridge._persist_turn("u1", "s1", "园区有多少人", "实时在园 12 人", 0.0))
     assert len(appended) == 1
+
+
+def test_turn_frame_forwards_user_token_without_logging(tmp_path, monkeypatch, caplog):
+    _isolate(tmp_path, monkeypatch)
+    received: list[dict] = []
+
+    async def script(ws):
+        await ws.send(json.dumps({"type": "done", "stop_reason": "answered", "text": "好的"}))
+
+    from utils.user_token import reset_user_token, set_user_token
+
+    token_ctx = set_user_token("Bearer user-token-secret")
+    try:
+        with caplog.at_level("INFO"):
+
+            async def scenario():
+                async with _pi_service(script, received) as url:
+                    monkeypatch.setenv("SMART_BOT_AGENT_URL", url)
+                    return await smart_bot_bridge.handle_chat(FakeWebSocket(), "你好", "u1", "s1")
+
+            handled = asyncio.run(scenario())
+    finally:
+        reset_user_token(token_ctx)
+
+    assert handled is True
+    assert received[0]["user_token"] == "user-token-secret"
+    assert "user-token-secret" not in caplog.text

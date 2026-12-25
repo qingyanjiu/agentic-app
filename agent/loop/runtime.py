@@ -6,8 +6,8 @@
 - 逐请求 header、session 复用、重连这些能力在 SDK 里是原生的，不用绕。
 
 设计：
-- 每个 server 一个长连接（AsyncExitStack 持有），首次使用时懒建立；
-- 同一 server 并发建连用 asyncio.Lock 保护，避免重复握手；
+- 每个 (server, 用户令牌) 一个长连接（AsyncExitStack 持有），首次使用时懒建立；
+- 同一 (server, 用户令牌) 并发建连用 asyncio.Lock 保护，避免重复握手；
 - 调用失败（连接失效）时丢弃缓存、重连一次；超时不重试，直接把错误交回上层；业务错误（isError）不重试；
 - close() 供进程退出 / 测试使用。
 """
@@ -24,6 +24,9 @@ import yaml
 
 from .env import env_positive_float
 from .types import ToolTimeoutError
+
+from utils.user_token import USER_TOKEN_HEADER, get_user_token
+from mcp_client.mcp_config import is_sidecar_url
 
 logger = logging.getLogger(__name__)
 
@@ -96,11 +99,12 @@ class McpToolbox:
         self.yaml_path = yaml_path
         self._timeout = timeout
         self._connect_timeout = connect_timeout
-        self._sessions: dict[str, ClientSession] = {}
-        self._stacks: dict[str, AsyncExitStack] = {}
+        # (server, user_token) → 会话；frontend 模式不同用户令牌不能共用连接
+        self._sessions: dict[tuple[str, str], ClientSession] = {}
+        self._stacks: dict[tuple[str, str], AsyncExitStack] = {}
         # (server, tool) → Java 侧 inputSchema 的入参名；探测失败不写缓存
         self._param_names: dict[tuple[str, str], set[str]] = {}
-        self._locks: dict[str, asyncio.Lock] = {}
+        self._locks: dict[tuple[str, str], asyncio.Lock] = {}
 
     @property
     def timeout(self) -> float:
@@ -130,17 +134,24 @@ class McpToolbox:
             raise RuntimeError(f"MCP server [{server}] 缺少 url 配置")
         return conf
 
-    async def _connect(self, server: str) -> ClientSession:
+    async def _connect(self, server: str, token: str) -> ClientSession:
         conf = self._server_config(server)
         url = conf["url"]
-        headers = conf.get("headers")
+        headers = {
+            str(key): str(value)
+            for key, value in (conf.get("headers") or {}).items()
+        }
+        # frontend 模式：每个 MCP 请求带当前用户 token；日志不打印 header 值
+        if token and is_sidecar_url(url, self.yaml_path):
+            headers[USER_TOKEN_HEADER] = token
+        key = (server, token)
 
         stack = AsyncExitStack()
         try:
             read, write, _ = await stack.enter_async_context(
                 streamablehttp_client(
                     url,
-                    headers=headers,
+                    headers=headers or None,
                     timeout=self.connect_timeout,
                 )
             )
@@ -155,27 +166,30 @@ class McpToolbox:
                 await stack.aclose()
             raise
 
-        self._stacks[server] = stack
-        self._sessions[server] = session
+        self._stacks[key] = stack
+        self._sessions[key] = session
         logger.info(f"[mcp] server [{server}] 已连接：{url}")
         return session
 
     async def _session_for(self, server: str) -> ClientSession:
-        cached = self._sessions.get(server)
+        token = get_user_token()
+        key = (server, token)
+        cached = self._sessions.get(key)
         if cached is not None:
             return cached
 
-        lock = self._locks.setdefault(server, asyncio.Lock())
+        lock = self._locks.setdefault(key, asyncio.Lock())
         async with lock:
             # 双检：等锁期间可能已被别的协程连上
-            cached = self._sessions.get(server)
+            cached = self._sessions.get(key)
             if cached is not None:
                 return cached
-            return await self._connect(server)
+            return await self._connect(server, token)
 
-    async def _drop(self, server: str) -> None:
-        session = self._sessions.pop(server, None)
-        stack = self._stacks.pop(server, None)
+    async def _drop_key(self, key: tuple[str, str]) -> None:
+        server = key[0]
+        session = self._sessions.pop(key, None)
+        stack = self._stacks.pop(key, None)
         if session is not None:
             logger.info(f"[mcp] server [{server}] 连接已释放")
         if stack is not None:
@@ -186,9 +200,12 @@ class McpToolbox:
                 # （anyio TaskGroup 的清理时序），清理路径上不该把它抛给调用方
                 logger.debug(f"[mcp] 关闭 [{server}] 连接时忽略异常", exc_info=True)
 
+    async def _drop(self, server: str) -> None:
+        await self._drop_key((server, get_user_token()))
+
     async def close(self) -> None:
-        for server in list(self._sessions):
-            await self._drop(server)
+        for key in list(self._sessions):
+            await self._drop_key(key)
 
     # ------------------------------------------------------------------ #
     # 对外接口
@@ -268,6 +285,7 @@ class McpToolbox:
         """
         payload = args or {}
         await self._warn_unknown_params(server, tool_name, payload)
+        key = (server, get_user_token())
         session = await self._session_for(server)
 
         try:
@@ -280,13 +298,13 @@ class McpToolbox:
             logger.warning(
                 f"[mcp] {server}/{tool_name} 调用超时（>{self.timeout:.0f}s），不再重试"
             )
-            await self._drop(server)
+            await self._drop_key(key)
             raise ToolTimeoutError(
                 f"MCP 工具 {tool_name} 调用超时（超过 {self.timeout:.0f} 秒）"
             ) from None
         except Exception as exc:
             logger.warning(f"[mcp] {server}/{tool_name} 调用失败，尝试重连：{exc}")
-            await self._drop(server)
+            await self._drop_key(key)
             session = await self._session_for(server)
             result = await asyncio.wait_for(
                 session.call_tool(tool_name, payload), self.timeout

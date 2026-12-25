@@ -65,6 +65,7 @@ from utils.connection_manager import (
     stop_sampler,
 )
 from utils.turn_timer import TurnTimedWebSocket
+from utils.user_token import reset_user_token, set_user_token
 from utils.topology_probe import (
     start_sampler as start_topology_sampler,
     stop_sampler as stop_topology_sampler,
@@ -903,11 +904,14 @@ session_id - 会话id，可以为空，为空就新建session
 async def agent_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     # 在线连接计数：连接建立即登记，断开（含异常/提前 return）一定注销。
     # 包一层而不是散落在内部 return 点，少一个出口就少一处泄漏。
+    # 用户令牌只放上下文（frontend 鉴权模式透传给 MCP），不写日志。
+    token_ctx = set_user_token(websocket.headers.get("x-user-token"))
     conn_id = register_connection(user_id)
     try:
         await _agent_ws_impl(websocket, user_id, session_id)
     finally:
         unregister_connection(conn_id)
+        reset_user_token(token_ctx)
 
 
 async def _agent_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
@@ -1428,11 +1432,13 @@ async def _push_report_file(websocket, payload: dict, send_event) -> None:
 @app.websocket("/gen_doc/{user_id}/{session_id}")
 async def doc_ws(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):
     # 与对话共用同一套在线连接计数
+    token_ctx = set_user_token(websocket.headers.get("x-user-token"))
     conn_id = register_connection(user_id)
     try:
         await _doc_ws_impl(websocket, user_id, session_id)
     finally:
         unregister_connection(conn_id)
+        reset_user_token(token_ctx)
 
 
 async def _doc_ws_impl(websocket: WebSocket, user_id: str, session_id: Optional[str] = None):

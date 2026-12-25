@@ -76,6 +76,7 @@ from memory.chat_store import get_store, is_failure_reply
 from memory.intent_usage_store import record_intent_call
 from memory.token_usage_store import record_usage
 from agent.smart_bot_routing import INTENT_SERVERS, route_query
+from utils.user_token import get_user_token
 
 logger = logging.getLogger(__name__)
 
@@ -232,22 +233,23 @@ async def handle_chat(
         ws_token = (os.getenv("SMART_BOT_CONFIG_TOKEN") or "").strip()
         if ws_token:
             connect_kwargs["additional_headers"] = {"X-Smart-Bot-Token": ws_token}
+        turn_payload: dict[str, Any] = {
+            "type": "turn",
+            "user_id": user_id,
+            "session_id": session_id,
+            "query": query,
+            "mode": payload_mode or "loop",
+            "history": history,
+            **route_fields,
+        }
+        # frontend 鉴权模式：把用户 token 透传给 smart-bot，由它挂到 MCP 请求头；
+        # 只放协议字段，不打印、不落历史。
+        user_token = get_user_token()
+        if user_token:
+            turn_payload["user_token"] = user_token
         try:
             async with ws_connect(url, **connect_kwargs) as conn:
-                await conn.send(
-                    json.dumps(
-                        {
-                            "type": "turn",
-                            "user_id": user_id,
-                            "session_id": session_id,
-                            "query": query,
-                            "mode": payload_mode or "loop",
-                            "history": history,
-                            **route_fields,
-                        },
-                        ensure_ascii=False,
-                    )
-                )
+                await conn.send(json.dumps(turn_payload, ensure_ascii=False))
                 stop_sent = False
                 while True:
                     recv_task = asyncio.create_task(conn.recv())

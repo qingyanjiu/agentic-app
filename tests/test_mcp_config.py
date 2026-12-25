@@ -321,3 +321,22 @@ def test_mcp_servers_file_env_selects_file(monkeypatch, tmp_path):
 
     assert list(conf) == ["custom"]
     assert conf["custom"]["url"] == "/custom"
+
+
+def test_direct_clients_send_user_token_header(monkeypatch):
+    """frontend 鉴权模式：scene/knowledge 直连 MCP 也要带当前用户令牌。"""
+    from mcp_client.knowledge_mcp_client import KnowledgeMcpClient
+    from mcp_client.scene_mcp_client import SceneMcpClient
+    from utils.user_token import reset_user_token, set_user_token
+
+    monkeypatch.setenv("MCP_API_KEY", "demo-key")
+    token_ctx = set_user_token("Bearer user-token-1")
+    try:
+        scene_headers = SceneMcpClient("http://h/mcp/scene")._headers("sess-1")
+        kb_headers = KnowledgeMcpClient("http://h/mcp/knowledge")._headers()
+    finally:
+        reset_user_token(token_ctx)
+
+    assert scene_headers["X-User-Token"] == "user-token-1"
+    assert kb_headers["X-User-Token"] == "user-token-1"
+    assert "X-User-Token" not in SceneMcpClient("http://h/mcp/scene")._headers()

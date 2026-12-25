@@ -30,7 +30,7 @@ from typing import Any
 
 import runtime_config
 from memory import smart_bot_skill_store
-from mcp_client.mcp_config import load_servers, servers_file_path
+from mcp_client.mcp_config import is_sidecar_url, load_servers, servers_file_path
 from models.llm import build_model_config
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -127,7 +127,13 @@ def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:
                 for key, value in (entry.get("headers") or {}).items()
                 if str(key).strip()
             }
-            servers[str(name)] = {"url": url, "headers": headers, "timeout": timeout}
+            servers[str(name)] = {
+                "url": url,
+                "headers": headers,
+                "timeout": timeout,
+                # 只有指向 sidecar 的 HTTP MCP 才允许透传当前用户令牌
+                "forward_user_token": is_sidecar_url(url, mcp_path),
+            }
             continue
         if not command:
             continue

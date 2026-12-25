@@ -303,6 +303,10 @@ services:
       SPRING_DATA_REDIS_DATABASE: ${REDIS_DATABASE:-10}
       # 平台业务接口 / RAGFlow / 登录凭据
       PLATFORM_BASE_URL: ${PLATFORM_BASE_URL:-}
+      # 平台鉴权模式（只在 sidecar .env 配，不在配置页/数据库动态配置）：
+      # service=服务账号登录（默认，使用 PLATFORM_LOGIN_*）；frontend=透传 MCP 请求头 X-User-Token，
+      # 此时 PLATFORM_LOGIN_USERNAME/PASSWORD 不生效
+      PLATFORM_AUTH_MODE: ${PLATFORM_AUTH_MODE:-service}
       MCP_RAGFLOW_BASE_URL: ${MCP_RAGFLOW_BASE_URL:-}
       MCP_RAGFLOW_API_KEY: ${MCP_RAGFLOW_API_KEY:-}
       # 内网 MCP 监听地址：容器内必须是 0.0.0.0；2223 不发布到宿主机

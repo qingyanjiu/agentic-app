@@ -7,6 +7,8 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
+from utils.user_token import user_token_headers
+
 '''
 知识库 MCP 极简直连客户端（Streamable HTTP）。
 
@@ -164,6 +166,7 @@ class KnowledgeMcpClient:
             headers["Authorization"] = f"Bearer {api_key}"
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
+        headers.update(user_token_headers())
         return headers
 
     @staticmethod

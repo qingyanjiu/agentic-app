@@ -57,6 +57,7 @@ def test_build_agent_config_uses_same_llm_mcp_and_prompt_sources(monkeypatch, tm
             "url": "http://127.0.0.1:2223/mcp/personStatus",
             "headers": {"Authorization": "Bearer test-mcp-key"},
             "timeout": 15.0,
+            "forward_user_token": True,
         }
     }
 

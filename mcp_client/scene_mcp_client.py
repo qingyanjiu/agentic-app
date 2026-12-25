@@ -6,6 +6,8 @@ from typing import Optional
 
 import httpx
 
+
+from utils.user_token import user_token_headers
 logger = logging.getLogger(__name__)
 
 '''
@@ -259,6 +261,7 @@ class SceneMcpClient:
             headers["Mcp-Session-Id"] = self._session_id
         if x_session_id:
             headers[SCENE_SESSION_HEADER] = str(x_session_id)
+        headers.update(user_token_headers())
         return headers
 
     @staticmethod
