@@ -1,7 +1,7 @@
 """Agent loop 主体。
 
-结构对齐 pi 的 runLoop，但按业务宿主做了裁剪。同时保留三个健壮性判断
-（这三条是从 pi 的 loop 里抄的，缺了会在生产里出事）：
+结构对齐 smartbot 的 runLoop，但按业务宿主做了裁剪。同时保留三个健壮性判断
+（这三条是从 smartbot 的 loop 里抄的，缺了会在生产里出事）：
 
 1. finish_reason="length" 时不执行工具 —— 参数可能被截断；
 2. 单个工具超时保护 —— max_steps 只管轮数，管不住单次卡死；
@@ -565,11 +565,11 @@ class LoopAgent:
             task = asyncio.current_task()
             if task is not None and task.cancelling():
                 raise  # 外层真的在取消（用户点停止 / 服务关闭），交回去
-            logger.warning(f"[loop] 工具 {name} 被中断（MCP 连接超时或不可用）")
+            logger.warning(f"[loop] 工具 {name} 被中断（MCP 连接超时或连接中断）")
             return ToolOutcome(
                 text=(
-                    f"工具 {name} 执行被中断：MCP 服务连接超时或不可用。"
-                    f"请如实告诉用户业务服务暂时连不上，稍后再试。"
+                    f"工具 {name} 执行被中断：MCP 服务连接超时或连接中断（未在限定时间内完成连接/响应）。"
+                    f"请如实告诉用户是连接超时，稍后再试，不要说成业务数据为空。"
                 ),
                 is_error=True,
             )

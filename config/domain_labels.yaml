@@ -1,0 +1,39 @@
+# 业务域展示名配置：t_intent_call.domain（业务域 key / 工具映射出的 domain）→ 大屏中文名。
+#
+# 结构：
+#   labels:
+#     - label: 中文名
+#       keys: [domain_key1, domain_key2]   # 一个 label 可对应多个 key/工具；统计仍按 key 分别成行
+#
+# 未在这里配置的 key 会原样显示 key 本身；新增业务域只改这个文件，不用改前端。
+labels:
+  - label: 综合态势
+    keys: [compositive_overview]
+  - label: 人员态势
+    keys: [person_status]
+  - label: 安防态势
+    keys: [security_status]
+  - label: 消防态势
+    keys: [emergency_fire]
+  - label: 周界态势
+    keys: [emergency_perimeter]
+  - label: 设备态势
+    keys: [device_status]
+  - label: 设备查询
+    keys: [device_query]
+  - label: 能源态势
+    keys: [energy_status]
+  - label: 会议管理
+    keys: [meeting_status]
+  - label: 食堂管理
+    keys: [canteen_status]
+  - label: 车辆态势
+    keys: [vehicle_status]
+  - label: 信息发布
+    keys: [information_status]
+  - label: 孪生巡检
+    keys: [twins_inspection]
+  - label: 基础查询
+    keys: [time_query, weather_query]
+  - label: 联网搜索
+    keys: [search]

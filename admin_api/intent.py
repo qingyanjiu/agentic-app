@@ -15,6 +15,7 @@ from sqlalchemy import text
 from admin_api import ranges
 from admin_api.auth import require_screen_access
 from db import database
+from utils.domain_labels import map_domain_rows
 from utils.static import MEMORY_STORE_PATH_SQLITE
 
 logger = logging.getLogger(__name__)
@@ -89,16 +90,19 @@ def intent_stats(
     summary = summary or {}
     calls = int(summary.get("calls") or 0)
     timeouts = int(summary.get("timeouts") or 0)
+    # 统计仍按 key（domain）分组；这里只补中文展示名，不把多个 key 合并成一行
+    labeled = map_domain_rows(by_domain)
 
     data = {
         "range": range,
         "summary": {
             "calls": calls,
-            "domains": int(summary.get("domains") or 0),
+            # 业务域数 = 有调用的 key 数（与 SQL COUNT(DISTINCT domain) 一致）
+            "domains": int(summary.get("domains") or len(labeled)),
             "timeouts": timeouts,
             # 无调用时返回 null，大屏显示 --，不要显示 0%
             "timeout_rate": round(timeouts / calls, 4) if calls else None,
         },
-        "by_domain": by_domain,
+        "by_domain": labeled,
     }
     return {"code": 0, "data": data, "msg": "ok"}

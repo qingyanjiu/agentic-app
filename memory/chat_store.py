@@ -60,6 +60,35 @@ DEFAULT_RETENTION_DAYS = 30
 # 还原并喂给模型的条数上限（约等于轮数 × 2）；与 Session.max_history 对齐
 DEFAULT_HISTORY_MESSAGES = 24
 
+# 失败/超时/不可用类兜底回答的特征词：这些回答写进历史会污染后续轮次
+# （模型会照抄失败话术、不调工具），所以既不写盘，读历史时也过滤掉。
+_FAILURE_REPLY_HINTS = (
+    "服务异常",
+    "服务访问异常",
+    "连接异常",
+    "访问异常",
+    "服务不可用",
+    "服务连接失败",
+    "服务连接超时",
+    "查询超时",
+    "接口超时",
+    "请求超时",
+    "暂时无法获取",
+    "暂时无法查询",
+    "模型调用失败",
+    "智能体执行失败",
+    "智能体服务调用失败",
+    "执行被中断",
+)
+
+
+def is_failure_reply(text: str) -> bool:
+    """判断一条助手回答是否是失败/超时/不可用类兜底话术。"""
+    content = (text or "").strip()
+    if not content:
+        return False
+    return any(hint in content for hint in _FAILURE_REPLY_HINTS)
+
 
 def _env(name: str) -> str:
     """读环境变量并去空白；空串视为未设置。"""

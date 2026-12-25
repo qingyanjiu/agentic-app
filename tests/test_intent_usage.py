@@ -241,8 +241,8 @@ def test_intent_endpoint_aggregates(temp_db, turn_identity, monkeypatch):
     assert data["summary"]["timeouts"] == 1
     assert data["summary"]["timeout_rate"] == round(1 / 3, 4)
     assert data["by_domain"] == [
-        {"domain": "person_status", "calls": 2},
-        {"domain": "device_query", "calls": 1},
+        {"domain": "person_status", "label": "人员态势", "calls": 2},
+        {"domain": "device_query", "label": "设备查询", "calls": 1},
     ]
 
 

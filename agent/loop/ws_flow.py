@@ -36,7 +36,7 @@ async def await_turn_with_stop(
     - `None`（收包 task 报告连接断开）→ 停止本轮并把 None 排进队列，让主循环退出。
 
     `stop`：可选的停止回调（`() -> bool`）。不传时沿用 python loop 的
-    `ws_bridge.request_stop(user_id, session_id)`；pi 后端传自己的 `request_stop`，
+    `ws_bridge.request_stop(user_id, session_id)`；smartbot 后端传自己的 `request_stop`，
     本函数不关心是哪种后端。
 
     :return: `turn_task` 的结果

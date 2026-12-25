@@ -86,9 +86,11 @@ class Executor:
             task = asyncio.current_task()
             if task is not None and task.cancelling():
                 raise
-            logger.warning(f"[executor] 工具 {tool} 被中断（MCP 连接超时或不可用）")
+            logger.warning(f"[executor] 工具 {tool} 被中断（MCP 连接超时或连接中断）")
             return ToolOutcome(
-                text=f"工具 {tool} 执行被中断：MCP 服务连接超时或不可用。",
+                text=(
+                    f"工具 {tool} 执行被中断：MCP 服务连接超时或连接中断（未在限定时间内完成连接/响应）。"
+                ),
                 is_error=True,
             )
         except asyncio.TimeoutError:

@@ -1,6 +1,6 @@
 """Loop Agent 的核心数据结构。
 
-设计原则（参考 pi 的 agent-loop）：
+设计原则（参考 smartbot 的 agent-loop）：
 
 - 工具是声明式的：名称 + 描述 + JSON Schema + execute；
 - 模型只负责"选哪个工具、给什么参数"，业务口径与参数规范化都放在
@@ -106,7 +106,7 @@ class ToolSpec:
 class LoopEvent:
     """loop 向宿主（WebSocket / CLI）推送的事件。
 
-    对齐 pi 的词汇表，前端只需要认识这几种：
+    对齐 smartbot 的词汇表，前端只需要认识这几种：
     - assistant_message：一段完整的助手文本
     - tool_start / tool_end：工具调用开始/结束
     - done / error：本轮结束

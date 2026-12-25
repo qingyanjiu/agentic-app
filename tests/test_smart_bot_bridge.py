@@ -490,7 +490,8 @@ def test_records_smart_bot_tool_and_token_usage(tmp_path, monkeypatch):
     assert weather["status"] == "ok"
     assert isinstance(weather["total_ms"], int) and weather["total_ms"] >= 0
     assert security["domain"] == "security_status"
-    assert security["status"] == "error"
+    # preview 里带 timeout 的失败记为 timeout，和普通 error 区分
+    assert security["status"] == "timeout"
     assert usage_calls == [
         {
             "model": "deepseek-v3",
@@ -570,3 +571,45 @@ def test_smart_bot_usage_and_intent_rows_reach_database(tmp_path, monkeypatch):
     assert usages[0]["source"] == "smart-bot"
     assert usages[0]["model"] == "deepseek-v3"
     assert (usages[0]["prompt_tokens"], usages[0]["completion_tokens"], usages[0]["total_tokens"]) == (80, 10, 90)
+
+
+def test_load_history_drops_previous_failure_and_timeout_replies(monkeypatch):
+    """历史里的失败/超时回答连同对应提问一起丢掉，避免模型照抄旧失败话术不调工具。"""
+
+    class _Store:
+        def load(self, user_id, session_id):
+            return [
+                {"role": "user", "content": "今天园区安防事件有哪些？"},
+                {"role": "assistant", "content": "目前安防态势服务连接异常，暂时无法获取今天的园区安防事件信息。"},
+                {"role": "user", "content": "昨天园区安防事件有哪些？"},
+                {"role": "assistant", "content": "查询超时（超过 1 秒），请稍后再试。"},
+                {"role": "user", "content": "园区有多少人"},
+                {"role": "assistant", "content": "实时在园 12 人"},
+            ]
+
+    monkeypatch.setattr(smart_bot_bridge, "get_store", lambda: _Store())
+    history = smart_bot_bridge._load_history("u1", "s1")
+    assert history == [
+        {"role": "user", "content": "园区有多少人"},
+        {"role": "assistant", "content": "实时在园 12 人"},
+    ]
+
+
+def test_persist_turn_skips_failure_and_timeout_replies(monkeypatch):
+    """失败/超时回答不写入历史（整轮丢弃）。"""
+    appended = []
+
+    class _Store:
+        def append_messages(self, *args, **kwargs):
+            appended.append((args, kwargs))
+
+    monkeypatch.setattr(smart_bot_bridge, "get_store", lambda: _Store())
+    for reply in (
+        "目前安防态势服务连接异常，暂时无法获取今天的园区安防事件信息。",
+        "查询超时（超过 1 秒），请稍后再试。",
+    ):
+        asyncio.run(smart_bot_bridge._persist_turn("u1", "s1", "今天园区安防事件有哪些？", reply, 0.0))
+    assert appended == []
+
+    asyncio.run(smart_bot_bridge._persist_turn("u1", "s1", "园区有多少人", "实时在园 12 人", 0.0))
+    assert len(appended) == 1

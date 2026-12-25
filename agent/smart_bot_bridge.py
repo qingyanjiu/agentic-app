@@ -72,7 +72,7 @@ from typing import Any
 
 from websockets.asyncio.client import connect as ws_connect
 
-from memory.chat_store import get_store
+from memory.chat_store import get_store, is_failure_reply
 from memory.intent_usage_store import record_intent_call
 from memory.token_usage_store import record_usage
 from agent.smart_bot_routing import INTENT_SERVERS, route_query
@@ -130,22 +130,39 @@ async def _send(websocket: Any, payload: dict) -> bool:
 
 
 def _load_history(user_id: str, session_id: str) -> list[dict]:
-    """从落盘历史里取最近若干条，随 turn 帧带给 agent 服务；读失败当空历史。"""
+    """从落盘历史里取最近若干条，随 turn 帧带给 agent 服务；读失败当空历史。
+
+    过滤历史里的失败/超时回答（连它对应的提问一起丢）：否则同一会话里只要出现过一次
+    「服务异常/连接异常/查询超时」，模型会照着历史继续拒答、不调工具，改了提示词也拉不回来。
+    """
     try:
         history = get_store().load(user_id, session_id)
     except Exception as exc:
         logger.warning(f"[smart-bot] 读取历史失败，按空历史处理: {exc}")
         return []
-    return [
-        {"role": str(item.get("role") or ""), "content": str(item.get("content") or "")}
-        for item in (history or [])
-        if item.get("role") in ("user", "assistant") and str(item.get("content") or "").strip()
-    ]
+    cleaned: list[dict] = []
+    for item in history or []:
+        role = item.get("role")
+        content = str(item.get("content") or "")
+        if role not in ("user", "assistant") or not content.strip():
+            continue
+        if role == "assistant" and is_failure_reply(content):
+            if cleaned and cleaned[-1]["role"] == "user":
+                cleaned.pop()
+            continue
+        cleaned.append({"role": str(role), "content": content})
+    return cleaned
 
 
 async def _persist_turn(user_id: str, session_id: str, query: str, answer: str, started_at: float) -> None:
-    """把这一轮的 user/assistant 写进对话历史；失败只记日志，不影响对话。"""
+    """把这一轮的 user/assistant 写进对话历史；失败只记日志，不影响对话。
+
+    失败/超时/不可用类回答是垃圾信息，整轮（含用户提问）不写盘，避免污染后续历史。
+    """
     if not answer.strip():
+        return
+    if is_failure_reply(answer):
+        logger.info(f"[smart-bot] 失败/超时回答不写入历史（整轮丢弃）: {answer[:60]!r}")
         return
     try:
         await asyncio.to_thread(
@@ -305,11 +322,14 @@ async def handle_chat(
                             started = starts.pop(0) if starts else None
                             if starts is not None and not starts:
                                 tool_starts.pop(tool_name, None)
-                            _record_tool_call(
-                                tool_name,
-                                started,
-                                bool(event.get("is_error")),
-                            )
+                            is_error = bool(event.get("is_error"))
+                            error_text = str(event.get("preview") or "")
+                            is_timeout = is_error and _is_timeout_text(error_text)
+                            if is_timeout:
+                                logger.warning(f"[smart-bot] 工具超时: {tool_name} -- {error_text[:200]}")
+                            elif is_error:
+                                logger.warning(f"[smart-bot] 工具失败: {tool_name} -- {error_text[:200]}")
+                            _record_tool_call(tool_name, started, is_error, is_timeout=is_timeout)
                     elif kind == "list":
                         payload = event.get("list")
                         if isinstance(payload, dict) and payload:
@@ -458,10 +478,23 @@ def _describe_tool(tool_name: str) -> tuple[str, str]:
     return domain[:32], tool[:32]
 
 
-def _record_tool_call(tool_name: str, started: float | None, is_error: bool) -> None:
+# 超时文案识别：pi MCP 客户端超时是 "MCP request timed out after 1000ms"，
+# 业务工具或中文兜底里也会出现"超时"
+_TIMEOUT_HINTS = ("timed out", "timeout", "超时")
+
+
+def _is_timeout_text(text: str) -> bool:
+    lowered = (text or "").lower()
+    return any(hint in lowered for hint in _TIMEOUT_HINTS)
+
+
+def _record_tool_call(
+    tool_name: str, started: float | None, is_error: bool, *, is_timeout: bool = False
+) -> None:
     """记录一次 smart-bot 工具调用到 t_intent_call；失败不影响对话。"""
     domain, query_type = _describe_tool(tool_name)
     total_ms = None if started is None else max(0, int((time.perf_counter() - started) * 1000))
+    status = "timeout" if is_timeout else ("error" if is_error else "ok")
     try:
         record_intent_call(
             level="smart-bot",
@@ -469,7 +502,7 @@ def _record_tool_call(tool_name: str, started: float | None, is_error: bool) -> 
             query_type=query_type,
             tool=tool_name[:64],
             total_ms=total_ms,
-            status="error" if is_error else "ok",
+            status=status,
         )
     except Exception as exc:
         logger.warning(f"[smart-bot] 工具埋点写入失败（忽略）: {exc}")

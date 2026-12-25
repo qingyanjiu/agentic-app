@@ -6,8 +6,27 @@
 |---|---|---|
 | `mcp_servers.yaml` | MCP server 列表模板（结构与 `MCP_SERVERS_JSON` 相同） | `MCP_SERVERS_FILE`（默认 `config/mcp_servers.yaml`） |
 | `smart_bot_prompt.md` | smart-bot 业务口径提示词模板 | `SMART_BOT_SYSTEM_PROMPT_FILE`（默认 `config/smart_bot_prompt.md`） |
+| `domain_labels.yaml` | 业务域 key → 大屏中文展示名（一个 label 可对应多个 key） | `DOMAIN_LABELS_FILE`（默认 `config/domain_labels.yaml`） |
 
 Skill 与 MCP 的添加步骤、格式和生效方式见 [`../docs/Skill与MCP添加说明.md`](../docs/Skill与MCP添加说明.md)。
+
+## 业务域展示名（`domain_labels.yaml`）
+
+`/admin/api/intent` 返回的 `t_intent_call.domain` 是英文 key，大屏显示的中文名统一由这个文件配置（前端不再维护映射表）。
+一个 `label` 可以对应多个 `keys`（多个工具/业务域共用同一个中文名）；统计按 key（domain）分别成行、各自计数，不会按 label 合并；未配置的 key 原样显示 key 本身。
+
+```yaml
+labels:
+  - label: 安防态势
+    keys: [security_status]
+  - label: 时间查询
+    keys: [time_query]
+  # 多个 key / 工具对应同一个展示名（仍各自一行、分别计数）
+  - label: 基础查询
+    keys: [time_query, weather_query]
+```
+
+改这个文件不用重启：`/admin/api/intent` 每次请求都重新读取（文件不存在或格式错时退回显示原始 key）。
 
 ## 优先级
 

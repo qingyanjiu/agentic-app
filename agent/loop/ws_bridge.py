@@ -51,7 +51,7 @@ from dataclasses import asdict
 from typing import Any
 
 import runtime_config
-from memory.chat_store import get_store
+from memory.chat_store import get_store, is_failure_reply
 from models.llm import build_model_config, resolve_max_tokens
 
 from .composer import prompt_budget
@@ -161,8 +161,15 @@ def persist_messages(
 
     `started_at` 是这一轮的开始时刻，只用于给 `user` 行的 `created_at`；
     `assistant` 行的 `created_at` 取写盘时刻，这样一对问答的时间能区分开。
+    助手回答是失败/超时/不可用话术时整轮不写（垃圾信息不进历史）。
     """
     if not messages:
+        return 0
+    if any(
+        item.get("role") == "assistant" and is_failure_reply(str(item.get("content") or ""))
+        for item in messages
+    ):
+        logger.info("[loop] 失败/超时回答不写入历史（整轮丢弃）")
         return 0
     try:
         return get_store().append_messages(
@@ -361,12 +368,18 @@ async def handle_chat(
     # 内存 history 撤掉本轮、也不写盘。错误话术（"模型调用失败：..."、
     # "查询失败：..."）留在库里，下一轮还原时模型会把它当既有事实接着编，
     # 代价比"用户重问一遍"高得多。
-    if result.failed:
+    has_failure_reply = any(
+        item.get("role") == "assistant" and is_failure_reply(str(item.get("content") or ""))
+        for item in new_messages
+    )
+    if result.failed or has_failure_reply:
         if new_messages:
             drop = min(len(new_messages), len(session.history))
             if drop:
                 del session.history[len(session.history) - drop:]
         new_messages = []
+    if has_failure_reply:
+        logger.info(f"[loop] 本轮是失败/超时话术，不写入历史 -- {user_id}:{session_id}")
     if result.stop_reason != "handoff" and new_messages:
         try:
             await asyncio.to_thread(persist_messages, session, new_messages, turn_started)

@@ -94,6 +94,40 @@ def test_weather_and_time_keywords_route_to_utils(monkeypatch):
     assert routing.keyword_intents("切换天气") == ()
 
 
+def test_time_date_variants_route_to_utils(monkeypatch):
+    """「今天的日期」这类说法也要命中 time_query，交给 utils 的时间工具。"""
+    _env(monkeypatch)
+
+    async def score(query):
+        return _scores()
+
+    async def llm(prompt):
+        raise AssertionError("keywords should skip llm")
+
+    for query in (
+        "今天的日期",
+        "今天的日期是什么",
+        "今天是什么日期",
+        "现在是什么时候",
+        "今天几号",
+        "帮我查一下今天星期几",
+        "昨天是几号",
+        "昨天的日期",
+        "前天星期几",
+        "明天是几月几号",
+        "昨天是什么日子",
+    ):
+        decision = asyncio.run(
+            routing.route_query(query, available=ALL_SERVERS, score_fn=score, llm_invoke=llm)
+        )
+        assert decision.reason == "matched", query
+        assert decision.intents == ("time_query",), query
+        assert decision.servers == ("utils",), query
+    # 业务问句不能误命中时间路由
+    for query in ("今天有多少人", "今天的告警有哪些", "昨天的告警", "昨天的通行记录", "明天的会议室"):
+        assert "time_query" not in routing.keyword_intents(query), query
+
+
 def test_select_intent_candidates_multi_label():
     candidates = routing.select_intent_candidates(
         _scores(security_status=0.72, canteen_status=0.68),
@@ -201,7 +235,8 @@ def test_route_cross_module_via_clauses(monkeypatch):
     )
     assert decision.reason == "matched"
     assert set(decision.intents) == {"security_status", "canteen_status"}
-    assert set(decision.servers) == {"security", "canteen"}
+    # 问题里有「今天」这个相对时间词，按新规则额外带 utils 时间服务
+    assert set(decision.servers) == {"security", "canteen", "utils"}
 
 
 def test_route_followup_skips_llm_and_uses_fallback(monkeypatch):
@@ -440,3 +475,44 @@ def test_route_no_match_default_fallback_is_empty(monkeypatch):
     assert decision.reason == "no_match"
     assert decision.servers == ()
     assert decision.fallback_servers == ()
+
+
+def test_relative_time_business_query_also_exposes_time_server(monkeypatch):
+    """带「昨天/上周/本月」的业务问题要额外带上 utils，模型才能先取今天日期再换算。"""
+    _env(monkeypatch)
+
+    async def score(query):
+        return _scores(security_status=0.71, person_status=0.3)
+
+    async def llm(prompt):
+        raise AssertionError("keywords should skip llm")
+
+    decision = asyncio.run(
+        routing.route_query(
+            "昨天园区安防事件有哪些", available=ALL_SERVERS, score_fn=score, llm_invoke=llm
+        )
+    )
+    assert decision.reason == "matched"
+    assert decision.servers == ("security", "utils")
+
+    decision = asyncio.run(
+        routing.route_query(
+            "上周有多少人入园", available=ALL_SERVERS, score_fn=score, llm_invoke=llm
+        )
+    )
+    assert "local" in decision.servers and "utils" in decision.servers
+
+    # 没有相对时间词的业务问题不加 utils
+    decision = asyncio.run(
+        routing.route_query(
+            "园区有多少人", available=ALL_SERVERS, score_fn=score, llm_invoke=llm
+        )
+    )
+    assert "utils" not in decision.servers
+
+
+def test_needs_time_anchor_words():
+    for query in ("昨天园区安防事件有哪些", "上周通行记录", "本月能耗", "近7天告警", "昨晚监控"):
+        assert routing.needs_time_anchor(query) is True, query
+    for query in ("园区有多少人", "安防指数是多少", "当前时间"):
+        assert routing.needs_time_anchor(query) is False, query

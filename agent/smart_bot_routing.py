@@ -86,6 +86,14 @@ SERVER_DESCRIPTIONS: dict[str, str] = {
     "utils": "时间与天气（当前日期/星期、园区天气）",
 }
 
+# 相对时间词：smart-bot 直连 MCP，业务工具要具体 yyyy-MM-dd，模型必须先拿到今天日期
+# 才能换算；命中时把 utils（时间服务）额外加进候选，保证它手上有时间工具。
+_RELATIVE_TIME_RE = re.compile(
+    r"今天|今日|昨天|昨日|前天|明天|明日|后天|大前天|大后天|昨晚|今早|今晚|当晚|当天"
+    r"|本周|这周|上周|下周|本月|这个月|上个月|上月|下个月|下月|今年|去年|明年"
+    r"|最近\d*天|近\d+天|近一周|近一月|过去\d*天"
+)
+
 # 高置信、低歧义关键词；单独的“监控/设备/通行/会议”等有歧义词不在这里。
 _KEYWORD_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
@@ -99,8 +107,12 @@ _KEYWORD_RULES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "time_query",
         re.compile(
-            r"现在几点|几点了|现在时间|当前时间|当前日期|现在日期|今天日期"
-            r"|今天(?:是)?(?:几号|几月几号|星期几|周几|什么日子|什么日期)"
+            r"现在几点|几点了|现在(?:是)?(?:什么|啥)?时间|现在(?:是)?(?:什么|啥)时候"
+            r"|当前时间|当前日期|现在日期|今天时间"
+            r"|(?:今天|昨天|前天|明天|后天|大前天|大后天)的?日期"
+            r"|(?:今天|昨天|前天|明天|后天|大前天|大后天)(?:是)?"
+            r"(?:几号|几月几号|几月几日|星期几|周几|什么日期|什么日子|啥日期|啥日子|什么|啥时候)"
+            r"|(?:今天|昨天|前天|明天|后天|大前天|大后天)(?:是)?(?:什么|啥)(?:日期|日子)"
             r"|几月几号|查(?:一下)?(?:日期|星期几|周几)|星期几|周几",
             re.IGNORECASE,
         ),
@@ -199,6 +211,27 @@ def keyword_intents(query: str) -> tuple[str, ...]:
     """返回正则层命中的意图；只做高置信关键词匹配。"""
     text = unicodedata.normalize("NFKC", query or "")
     return tuple(intent for intent, pattern in _KEYWORD_RULES if pattern.search(text))
+
+
+def needs_time_anchor(query: str) -> bool:
+    """问题里是否带相对时间词（今天/昨天/上周…），需要时间服务锚定当天日期。"""
+    return bool(_RELATIVE_TIME_RE.search(unicodedata.normalize("NFKC", query or "")))
+
+
+def _with_time_anchor(
+    servers: tuple[str, ...],
+    query: str,
+    available: Iterable[str],
+    max_servers: int,
+) -> tuple[str, ...]:
+    """带相对时间的业务问题：把 utils 补进候选（已满则替换最后一个）。"""
+    if not needs_time_anchor(query) or "utils" not in set(available) or "utils" in servers:
+        return servers
+    if len(servers) < max_servers:
+        return servers + ("utils",)
+    if not servers:
+        return ("utils",)
+    return servers[:-1] + ("utils",)
 
 
 def is_followup_query(query: str) -> bool:
@@ -397,6 +430,7 @@ async def route_query(
     thresholds = _intent_thresholds()
     intents = select_intent_candidates(merged_scores, keyword_intents(query), thresholds)
     selected_intents, servers = map_intents_to_servers(intents, available_names, settings.route_max_servers)
+    servers = _with_time_anchor(servers, query, available_names, settings.route_max_servers)
     if servers:
         decision = RouteDecision(
             selected_intents,
@@ -421,6 +455,7 @@ async def route_query(
         except Exception as exc:
             logger.warning("[smart-bot-route] LLM 兜底失败: %s", type(exc).__name__)
             llm_servers = ()
+        llm_servers = _with_time_anchor(tuple(llm_servers), query, available_names, settings.route_max_servers)
         if llm_servers:
             decision = RouteDecision(
                 (),

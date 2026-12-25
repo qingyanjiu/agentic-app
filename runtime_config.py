@@ -226,7 +226,7 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "LLM_CONTEXT_WINDOW", "上下文窗口", "模型", "int",
         backend=BACKEND_SMART_BOT,
-        desc="模型的上下文窗口（token）：smart-bot 写入 models.json 的 contextWindow，也是 pi 自动压缩阈值的基准",
+        desc="模型的上下文窗口（token）：smart-bot 写入 models.json 的 contextWindow，也是 smartbot 自动压缩阈值的基准",
         unit="tokens", default="128000", min=1024, max=2000000, step=1024,
         note="必须与实际模型一致：配大了自动压缩触发太晚，配小了会提前压缩",
         effect=NEW_SESSION, reload=RELOAD_LLM,
@@ -285,7 +285,7 @@ SPECS: tuple[Spec, ...] = (
         "SMART_BOT_SYSTEM_PROMPT", "业务提示词", "smart-bot 配置", "text",
         backend=BACKEND_SMART_BOT,
         desc="smart-bot 的业务口径系统提示词文本；优先于 SMART_BOT_SYSTEM_PROMPT_FILE",
-        note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md；下一次拉取生效",
+        note="留空 = 读 SMART_BOT_SYSTEM_PROMPT_FILE 或 config/smart_bot_prompt.md（页面默认显示文件里的内容）；下一次拉取生效",
         multiline=True,
     ),
     Spec(
@@ -317,7 +317,7 @@ SPECS: tuple[Spec, ...] = (
     Spec(
         "SMART_BOT_SESSION_TTL_SECONDS", "smart-bot 会话空闲超时", "smart-bot 配置", "int",
         backend=BACKEND_SMART_BOT,
-        desc="smart-bot 空闲多久回收 pi 会话（秒），随配置拉取下发 runtime.session_ttl_seconds",
+        desc="smart-bot 空闲多久回收 smartbot 会话（秒），随配置拉取下发 runtime.session_ttl_seconds",
         unit="秒", default="1800", min=60, max=86400, step=60,
         note="下一次拉取生效；与 python 后端的 SESSION_TTL_SECONDS 各自独立",
         effect=IMMEDIATE,
@@ -331,7 +331,7 @@ SPECS: tuple[Spec, ...] = (
         effect=IMMEDIATE,
     ),
 
-    # ---------- 上下文与压缩（smart-bot / pi 自动压缩） ----------
+    # ---------- 上下文与压缩（smart-bot 自动压缩） ----------
     Spec(
         "SMART_BOT_COMPACTION_RESERVE_TOKENS", "压缩预留 token", "上下文与压缩", "int",
         backend=BACKEND_SMART_BOT,
@@ -388,7 +388,7 @@ SPECS: tuple[Spec, ...] = (
         "CHAT_HISTORY_MESSAGES", "历史消息条数", "会话与缓存", "int",
         desc="还原并喂给模型的历史消息条数上限（1 轮 = 2 条），同时决定内存会话保留轮数",
         unit="条", default="24", min=2, max=200, step=2,
-        note="下一次加载历史/新建会话生效；smart-bot 侧另受 pi seed 上限 40 条 / 20000 字符约束",
+        note="下一次加载历史/新建会话生效；smart-bot 侧另受 smartbot seed 上限 40 条 / 20000 字符约束",
         effect=IMMEDIATE,
     ),
 
@@ -921,15 +921,47 @@ def _shown_value(spec: Spec, current: str) -> str:
     return ""
 
 
+# 业务提示词在库里没有覆盖值时，页面显示 agentic-app 侧（文件 / 环境变量）的当前值，
+# 而不是空输入框；文件和环境变量都没有时保持空。
+_SYSTEM_PROMPT_FILE_FALLBACK = "SMART_BOT_SYSTEM_PROMPT"
+
+
+def system_prompt_file_text() -> str:
+    """读 agentic-app 侧提示词文件内容（SMART_BOT_SYSTEM_PROMPT_FILE 或默认文件）；不可读返回空串。"""
+    raw = (os.getenv("SMART_BOT_SYSTEM_PROMPT_FILE") or "").strip()
+    path = raw or "config/smart_bot_prompt.md"
+    if not os.path.isabs(path):
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), path)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def _display_current(spec: Spec, current: str) -> str:
+    """页面「当前值」的取值：库覆盖 > 环境变量；业务提示词额外回落到 agentic-app 文件内容。"""
+    if current:
+        return current
+    if spec.name == _SYSTEM_PROMPT_FILE_FALLBACK:
+        return system_prompt_file_text()
+    return ""
+
+
 def snapshot() -> list[dict[str, Any]]:
     """返回页面渲染所需的全部分组元数据 + 当前值。
 
-    密钥类只回是否已配置；其余回当前生效值。
+    密钥类只回是否已配置；其余回当前生效值；SMART_BOT_SYSTEM_PROMPT 在库里没有覆盖时
+    显示 agentic-app 侧的提示词文件内容（都没有则空）。
     """
     items: list[dict[str, Any]] = []
     for spec in visible_specs():
         current = get(spec.name)
         overridden = is_overridden(spec.name)
+        shown_current = _display_current(spec, current)
+        default_value = spec.default
+        if spec.name == _SYSTEM_PROMPT_FILE_FALLBACK and not default_value:
+            default_value = shown_current
         items.append({
             "key": spec.name,
             "label": spec.label,
@@ -944,9 +976,9 @@ def snapshot() -> list[dict[str, Any]]:
             "step": spec.step,
             "options": list(spec.options),
             "effect": spec.effect,
-            "defaultValue": spec.default,
+            "defaultValue": default_value,
             # 密钥给打码后的状态，前端据此显示「已配置 / 未配置」
-            "value": _mask(current) if spec.kind == "secret" else _shown_value(spec, current),
+            "value": _mask(current) if spec.kind == "secret" else _shown_value(spec, shown_current),
             "masked": spec.kind == "secret",
             # 是否被运行时覆盖（页面上标「已改」）
             "overridden": overridden,

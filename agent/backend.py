@@ -3,7 +3,7 @@
 ## 为什么需要这个开关
 
 `feature/loop-only` 的问答主链路是 Python 的 `agent/loop`（L1 预路由 + 13 个域工具 +
-`LoopAgent`）。验证「用改版后的 pi（SMART_BOT）替换 loop agent」时不希望动原有逻辑，
+`LoopAgent`）。验证「用改版后的 smartbot agent 替换 loop agent」时不希望动原有逻辑，
 所以把「跑哪套 agent」抽成一个启动级开关：
 
 - `AGENT_BACKEND=python`（默认，留空/未设置同义）：走现有 `agent/loop/ws_bridge.py`，

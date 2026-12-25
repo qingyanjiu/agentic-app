@@ -8,7 +8,7 @@ MCP 返回体经常很大（设备台账、告警列表），直接塞进上下�
    把路径塞给模型既占 token，又可能诱发它编造"我已查看完整文件"）；
 3. 截断方向可选：head（结构化列表，保留开头）或 tail（日志/命令输出，保留结尾）。
 
-阈值和 pi 的 truncate 保持一致：2000 行 / 50KB。
+阈值和 smartbot 的 truncate 保持一致：2000 行 / 50KB。
 """
 from __future__ import annotations
 

@@ -2,7 +2,7 @@
 
 `agent/smart_bot_config_api.py` 的 `GET /internal/smart-bot/config` 返回这里组装的内容，
 smart-bot-agent 启动时立即拉取、之后定期轮询；切换 `AGENT_BACKEND=smart-bot` 时不需要再在
-pi 仓库单独配置模型、MCP 或提示词。配置来源优先级：数据库运行时配置 > `.env` 指定的本地文件
+smartbot 侧单独配置模型、MCP 或提示词。配置来源优先级：数据库运行时配置 > `.env` 指定的本地文件
 路径 > `config/` 默认模板。
 
 ## 生成内容

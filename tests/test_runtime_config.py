@@ -763,3 +763,46 @@ def test_agent_backend_switch_is_pinned_above_groups(cfg):
     smart_groups = rc.groups()
     assert smart_groups[0]["name"] == "smart-bot 配置"
     assert len(smart_groups[0]["items"]) == 8
+
+
+# ============================================================
+# 业务提示词默认显示 agentic-app 侧文件内容
+# ============================================================
+
+def test_system_prompt_shows_file_text_when_no_db_override(cfg, monkeypatch):
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", "config/smart_bot_prompt.md")
+    monkeypatch.setenv("AGENT_BACKEND", "smart-bot")
+    rc.reload()
+    expected = rc.system_prompt_file_text()
+    assert expected  # 仓库里默认文件非空
+
+    items = {item["key"]: item for item in rc.snapshot()}
+    prompt = items["SMART_BOT_SYSTEM_PROMPT"]
+    assert prompt["value"] == expected
+    assert prompt["defaultValue"] == expected
+    assert prompt["overridden"] is False
+
+
+def test_system_prompt_shows_db_override_over_file(cfg, monkeypatch):
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", "config/smart_bot_prompt.md")
+    rc.set_many({"AGENT_BACKEND": "smart-bot", "SMART_BOT_SYSTEM_PROMPT": "数据库里的提示词"})
+    items = {item["key"]: item for item in rc.snapshot()}
+    prompt = items["SMART_BOT_SYSTEM_PROMPT"]
+    assert prompt["value"] == "数据库里的提示词"
+    assert prompt["overridden"] is True
+
+    # 清除覆盖后回落显示文件内容
+    rc.clear("SMART_BOT_SYSTEM_PROMPT")
+    items = {item["key"]: item for item in rc.snapshot()}
+    prompt = items["SMART_BOT_SYSTEM_PROMPT"]
+    assert prompt["value"] == rc.system_prompt_file_text()
+    assert prompt["overridden"] is False
+
+
+def test_system_prompt_empty_when_file_missing_and_no_override(cfg, monkeypatch):
+    monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", "config/__no_such_prompt__.md")
+    rc.set_many({"AGENT_BACKEND": "smart-bot"})
+    items = {item["key"]: item for item in rc.snapshot()}
+    prompt = items["SMART_BOT_SYSTEM_PROMPT"]
+    assert prompt["value"] == ""
+    assert prompt["defaultValue"] == ""
