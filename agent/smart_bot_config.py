@@ -17,7 +17,8 @@ smartbot 侧单独配置模型、MCP 或提示词。配置来源优先级：数�
 - `system_prompt`：业务口径提示词，优先取运行时配置 `SMART_BOT_SYSTEM_PROMPT` 文本；为空再读
   `SMART_BOT_SYSTEM_PROMPT_FILE`（相对项目根解析）或默认 `config/smart_bot_prompt.md`。
 - `skills`：管理员在配置页上传的 agent 级 skill 列表（名称、描述、规范化文件内容）；smart-bot
-  拉取后写入自己的 `<agentDir>/skills/<name>/`，并只清理自己上次下发的目录。
+  拉取后写入自己的 `<agentDir>/skills/<name>/`，并只清理自己上次下发的目录。数据库不可用时沿用
+  上次成功结果（无缓存则空列表），不影响模型和 MCP 配置下发。
 
 返回内容带密钥（模型 api_key、MCP Authorization），由 agent 服务通过 `GET /internal/smart-bot/config`
 定期拉取；agent 服务不落明文到 models.json / mcp.json（用环境变量引用）。
@@ -25,9 +26,9 @@ smartbot 侧单独配置模型、MCP 或提示词。配置来源优先级：数�
 
 from __future__ import annotations
 
+import logging
 import os
 from typing import Any
-
 import runtime_config
 from memory import smart_bot_skill_store
 from mcp_client.mcp_config import is_sidecar_url, load_servers, servers_file_path
@@ -39,6 +40,11 @@ DEFAULT_SYSTEM_PROMPT_FILE = os.path.join(PROJECT_ROOT, "config", "smart_bot_pro
 # 可选：只把这些 MCP server 暴露给 smart-bot（逗号分隔）；留空 = 全部非 direct_client server
 MCP_SERVERS_ENV = "SMART_BOT_MCP_SERVERS"
 SYSTEM_PROMPT_FILE_ENV = "SMART_BOT_SYSTEM_PROMPT_FILE"
+
+logger = logging.getLogger(__name__)
+
+# 数据库不可用时的进程内兜底：保存上一次成功读取到的 skill 列表
+_LAST_GOOD_SKILLS: list[dict[str, Any]] | None = None
 
 
 class SmartBotConfigError(ValueError):
@@ -83,11 +89,16 @@ def build_agent_config() -> dict[str, Any]:
 
 
 def _build_skills() -> list[dict[str, Any]]:
-    """读取管理员上传的 agent 级 skills，随配置一起下发给 smart-bot。"""
+    """读取管理员上传的 agent 级 skills；数据库不可用时沿用上次成功结果或空列表。"""
+    global _LAST_GOOD_SKILLS
     try:
-        return smart_bot_skill_store.config_skills()
+        skills = smart_bot_skill_store.config_skills()
     except Exception as exc:
-        raise SmartBotConfigError(f"读取 smart-bot skill 配置失败: {exc}") from exc
+        fallback = "上次成功配置" if _LAST_GOOD_SKILLS is not None else "空列表"
+        logger.warning("[smart-bot-config] 读取 skill 配置失败，降级为%s: %s", fallback, exc)
+        return list(_LAST_GOOD_SKILLS) if _LAST_GOOD_SKILLS is not None else []
+    _LAST_GOOD_SKILLS = skills
+    return skills
 
 
 def _build_mcp_servers(timeout: float) -> dict[str, dict[str, Any]]:

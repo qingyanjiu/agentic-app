@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """smart-bot 统一配置构建测试（agent/smart_bot_config.py）。"""
 from __future__ import annotations
-
+import logging
 import os
 
 import pytest
@@ -32,6 +32,7 @@ def _isolate(monkeypatch, tmp_path):
     prompt.write_text("你是测试助手。", encoding="utf-8")
     monkeypatch.setenv("SMART_BOT_SYSTEM_PROMPT_FILE", str(prompt))
     monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", lambda: [])
+    monkeypatch.setattr(cfg, "_LAST_GOOD_SKILLS", None)
 
 
 def test_build_agent_config_uses_same_llm_mcp_and_prompt_sources(monkeypatch, tmp_path):
@@ -266,3 +267,49 @@ def test_build_agent_config_includes_uploaded_skills(monkeypatch, tmp_path):
     ]
     monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", lambda: skills)
     assert cfg.build_agent_config()["skills"] == skills
+
+
+def test_skill_db_failure_falls_back_to_empty_and_keeps_mcp(monkeypatch, tmp_path, caplog):
+    """数据库不可用时 skill 降级为空列表，模型和 MCP 配置仍正常生成。"""
+    _isolate(monkeypatch, tmp_path)
+
+    def boom():
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", boom)
+    with caplog.at_level(logging.WARNING):
+        config = cfg.build_agent_config()
+
+    assert config["skills"] == []
+    assert "local" in config["mcp_servers"]
+    assert "读取 skill 配置失败，降级为空列表" in caplog.text
+
+
+def test_skill_db_failure_uses_last_successful_skills(monkeypatch, tmp_path):
+    """运行中数据库故障时沿用上次成功下发的 skills，恢复后更新缓存。"""
+    _isolate(monkeypatch, tmp_path)
+    skills = [
+        {
+            "name": "device-query-guide",
+            "description": "查询设备台账口径",
+            "version": 1,
+            "revision": "rev-1",
+            "files": [],
+        }
+    ]
+    updated = [{**skills[0], "version": 2, "revision": "rev-2"}]
+    responses = [skills, RuntimeError("database unavailable"), updated]
+
+    def config_skills():
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    monkeypatch.setattr(cfg.smart_bot_skill_store, "config_skills", config_skills)
+
+    assert cfg.build_agent_config()["skills"] == skills
+    fallback = cfg.build_agent_config()
+    assert fallback["skills"] == skills
+    assert "local" in fallback["mcp_servers"]
+    assert cfg.build_agent_config()["skills"] == updated
